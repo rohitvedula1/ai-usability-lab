@@ -10,6 +10,8 @@ import {
   isGenericFinding,
   detailVisible,
   isTransientLoadingFinding,
+  resultClickRejection,
+  resultPageIssues,
   resultsVisible,
   specificResultNote,
   taskKind,
@@ -132,6 +134,21 @@ test("completion needs a new url, results, or a genuinely different screen", () 
   assert.equal(
     specificResultNote(bookTask.endText, bookTask.endTitle, "Atomic Habits"),
     "Atomic Habits results loaded with 193 titles found, prices and ratings.",
+  );
+  assert.equal(
+    specificResultNote("Add To Cart Buy Now Rs 339", "Atomic Habits: Chote Badlav", "Atomic Habits", "product", { n: "193", noun: "titles found" }),
+    "Opened the Atomic Habits product page. The search listed 193 titles found.",
+  );
+  const resultsText = "193 titles found Atomic Habits Telugu edition Tamil edition Malayalam Hindi No Image Available rating 0.0 Rs 339";
+  const issues = resultPageIssues("Atomic Habits", resultsText);
+  assert.ok(issues.some((issue) => issue.title.includes("other-language") && /Telugu/.test(issue.observation)));
+  assert.ok(issues.some((issue) => /No Image Available/.test(issue.observation)));
+  assert.ok(issues.some((issue) => issue.title.includes("0.0")));
+  assert.equal(resultClickRejection("Atomic Habits", "Atomic Habits (EXP)", ["Atomic Habits (EXP)"]), null);
+  assert.match(resultClickRejection("Atomic Habits", "Atomic Habits Hindi", ["Atomic Habits (EXP)", "Atomic Habits Hindi"]) || "", /Atomic Habits \(EXP\)/);
+  assert.match(
+    resultClickRejection("Atomic Habits", "Atomic Habits: Chote Badlav, Asadharan Parinaam", ["Atomic Habits (EXP)", "Atomic Habits: Chote Badlav, Asadharan Parinaam"]) || "",
+    /Atomic Habits \(EXP\)/,
   );
   assert.equal(
     completionSupported({

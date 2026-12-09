@@ -153,6 +153,8 @@ export interface JourneyStep {
   agentIssue?: boolean;
   /** Error text the site showed on this step, copied from the page. */
   siteError?: string | null;
+  /** Result-page problems read from the page text, such as a missing image. */
+  resultIssues?: { title: string; observation: string; severity: number }[];
 }
 
 export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {

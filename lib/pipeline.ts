@@ -20,6 +20,7 @@ import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./jo
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
 import { adjustedConfidence, isAgentSideFinding, isGenericFinding, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
+import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
 import { flushRun, saveFile, setStep, setStepDetail } from "./runs.ts";
@@ -160,10 +161,12 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     });
     usage.push(discovered.usage);
 
-    const bounded = enforcePersonaUseCaseLimits(discovered.data.personas, discovered.data.use_cases.map((useCase) => ({
-      ...useCase,
-      task_hints: useCase.task_hints ?? [],
-    })));
+    const product = discovered.data.product_summary;
+    const shaped = prepareUseCases(
+      discovered.data.use_cases.map((useCase) => ({ ...useCase, task_hints: useCase.task_hints ?? [] })),
+      `${product.category} ${product.value_proposition} ${product.core_flows.join(" ")}`,
+    );
+    const bounded = enforcePersonaUseCaseLimits(discovered.data.personas, shaped);
     if (bounded.personas.length === 0 || bounded.useCases.length === 0) {
       throw new Error("The model did not identify a persona with a task to execute, so no findings were invented.");
     }
@@ -421,6 +424,28 @@ function measuredFindings(
           why_it_matters: `${personaName} could not see listings, prices, or ratings for ${useCase.title || "the task"}.`,
           recommendation: "Render the results, or keep a status message until the listings are actually on screen.",
           severity: 4,
+          confidence: "high",
+        });
+      }
+      for (const issue of step.resultIssues || []) {
+        if (!step.screenshotId || !useCase) continue;
+        const personaName = personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona";
+        findings.push({
+          title: issue.title,
+          persona_id: useCase.persona_id,
+          use_case_id: useCase.id,
+          screenshot_id: step.screenshotId,
+          page_url: step.url,
+          evidence_type: "observed",
+          observation: issue.observation,
+          heuristic: NNG_HEURISTICS[issue.title.includes("language") ? 1 : 5],
+          why_it_matters: `${personaName} can see this on the results page while trying to ${useCase.title || "complete the task"}.`,
+          recommendation: issue.title.includes("image")
+            ? "Show a real cover or photo for every result, and a clear fallback when the file is missing."
+            : issue.title.includes("0.0")
+              ? "Hide a rating until the item has reviews, instead of showing 0.0."
+              : "Group or label other-language editions so the edition that matches the query is the obvious one.",
+          severity: issue.severity,
           confidence: "high",
         });
       }

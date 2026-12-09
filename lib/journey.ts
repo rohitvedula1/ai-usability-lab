@@ -5,7 +5,18 @@ import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
-import { alignCompletedNote, completionSupported, isAgentProblem, newSiteError, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import {
+  alignCompletedNote,
+  completionSupported,
+  isAgentProblem,
+  newSiteError,
+  pageStop,
+  PLACEHOLDERS_REMAINED,
+  resultClickRejection,
+  resultCount,
+  resultPageIssues,
+  taskKind,
+} from "./evidence.ts";
 import { settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
@@ -170,6 +181,34 @@ export async function runUseCaseJourney(opts: {
     const deadLabels = new Set<string>();
     let holdSearch = false;
     let searchedFor = "";
+    let seenCount: { n: string; noun: string } | null = null;
+    const seenIssues = new Set<string>();
+    const noteResults = (text: string) => {
+      const count = resultCount(text);
+      if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
+      const step = steps[steps.length - 1];
+      if (!step?.screenshotId || !count) return;
+      for (const issue of resultPageIssues(searchedFor, text)) {
+        if (seenIssues.has(issue.title)) continue;
+        seenIssues.add(issue.title);
+        step.resultIssues = [...(step.resultIssues || []), issue];
+      }
+    };
+    const finishNote = (text: string, title: string, url: string, evidencedNow: boolean, stillLoading: boolean) => {
+      const aligned = alignCompletedNote(
+        notes,
+        text,
+        stillLoading,
+        evidencedNow,
+        title,
+        searchedFor,
+        pageStop(text, url, startSnap.bodyText),
+        seenCount,
+        taskKind(taskEvidence(opts.useCase)),
+      );
+      status = aligned.status;
+      notes = aligned.notes;
+    };
     const SKIP_BUDGET = 8;
     let stuck = "";
     let repeatSkips = 0;
@@ -246,9 +285,18 @@ export async function runUseCaseJourney(opts: {
               ...taskEvidence(opts.useCase),
               stillLoading: lastSettle.stillLoading,
             });
-            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow, now.title, searchedFor);
-            status = aligned.status;
-            notes = aligned.notes;
+            finishNote(now.bodyText, now.title, page.url(), evidencedNow, lastSettle.stillLoading);
+            if (!evidencedNow && actionsDone < opts.maxSteps && Date.now() < opts.deadline) {
+              const kind = taskKind(taskEvidence(opts.useCase));
+              if (kind === "cart" || kind === "details") {
+                stuck = kind === "cart"
+                  ? `Not done. Click Add To Cart for “${searchedFor || "the matching item"}”, then confirm the cart shows it. Do not stop on the product page, and do not press Buy Now or checkout.`
+                  : "Not done. Open one listing and stop only when its price or rooms are visible. Do not stop on the search results.";
+                status = "partial";
+                replan = true;
+                break;
+              }
+            }
           }
           stopLoop = true;
           break;
@@ -257,6 +305,17 @@ export async function runUseCaseJourney(opts: {
         const key = actionKey({ type: action.type, targetId: action.targetId, text: action.text, label: element?.name });
         const fingerprint = pageFingerprint(snap);
         const labelKey = (element?.name || "").trim().toLowerCase();
+        let language: string | null = null;
+        if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
+          const near = await page
+            .locator(`[data-aul-id="${element.id}"]`)
+            .evaluate((el) => {
+              const card = el.closest("li, article, tr") || el.parentElement?.parentElement || el.parentElement;
+              return ((card as HTMLElement | null)?.innerText || "").replace(/\s+/g, " ").slice(0, 500);
+            })
+            .catch(() => "");
+          language = resultClickRejection(searchedFor, `${element.name} ${near}`, snap.elements.map((item) => item.name));
+        }
         const dead =
           labelKey && deadLabels.has(labelKey)
             ? `“${element?.name}” already did nothing or led to an error. Do not use it again, and do not press Search to continue that attempt. Type into the main search field.`
@@ -268,7 +327,7 @@ export async function runUseCaseJourney(opts: {
         const rejection =
           action.type === "scroll" || action.type === "wait"
             ? null
-            : dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
+            : language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
           stuck = `${rejection} Skipped ${action.type} on “${element?.name || action.targetId || "that control"}”.`;
@@ -328,6 +387,7 @@ export async function runUseCaseJourney(opts: {
         if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
           searchedFor = action.text.trim();
         }
+        noteResults(afterSnap.bodyText);
         if (performed.suggestion) {
           const sugLabel =
           performed.suggestion.picked
@@ -347,7 +407,8 @@ export async function runUseCaseJourney(opts: {
           });
           notePlaceholders();
           if (performed.suggestion.picked) {
-            searchedFor = performed.suggestion.picked;
+            const picked = performed.suggestion.picked;
+            searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;
             holdSearch = false;
             stuck = "";
             for (const label of ["search", "find", "go"]) deadLabels.delete(label);
@@ -412,9 +473,7 @@ export async function runUseCaseJourney(opts: {
       stillLoading: lastSettle.stillLoading,
     });
     if (status === "completed") {
-      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced, endSnap.title, searchedFor);
-      status = aligned.status;
-      notes = aligned.notes;
+      finishNote(endSnap.bodyText, endSnap.title, page.url(), evidenced, lastSettle.stillLoading);
       evidenced = status === "completed";
     }
     if (!notes) {

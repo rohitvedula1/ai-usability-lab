@@ -229,10 +229,89 @@ export function adjustedConfidence(finding: {
 
 const NOT_A_PLACE = /^(starting|upto|up|off|save|hotels?|oyos?|from|at|with|and|the|search|price|prices|rating|ratings|room|rooms|guest|guests|adults?|nights?)$/i;
 
-/** First locality of a suggestion or query: "Mumbai, Maharashtra, India" → "Mumbai". */
+const OTHER_LANGUAGE = /\b(hindi|telugu|tamil|malayalam|kannada|bengali|bangla|marathi|gujarati|urdu|punjabi|odia|oriya|assamese)\b/i;
+const OTHER_SCRIPT = /[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F]/;
+
+/** First locality or query: "Mumbai, Maharashtra, India" → "Mumbai". A colon starts a subtitle, not the place. */
 export function placeLabel(searched: string): string | null {
-  const first = searched.split(",")[0]?.replace(/\s+/g, " ").trim() || "";
+  const first = searched.split(/[,:]/)[0]?.replace(/\s+/g, " ").trim() || "";
   return cleanPlace(first);
+}
+
+export function isOtherLanguage(text: string): boolean {
+  return OTHER_LANGUAGE.test(text) || OTHER_SCRIPT.test(text);
+}
+
+/** Reject a result click when the card is another language and the query is English. */
+export function resultClickRejection(query: string, label: string, candidates: readonly string[] = []): string | null {
+  const wanted = query.trim();
+  if (!/[A-Za-z]{3}/.test(wanted) || isOtherLanguage(wanted)) return null;
+  const needle = wanted.toLowerCase();
+  const extraWords = (name: string) =>
+    name.toLowerCase().replace(needle, "").replace(/[^a-z]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  const sameLanguage = candidates.filter((name) => name.toLowerCase().includes(needle) && !isOtherLanguage(name));
+  const closer = sameLanguage.find((name) => /\((?:exp|english)\)|\benglish\b|\bpaperback\b/i.test(name)) || [...sameLanguage].sort((a, b) => extraWords(a).length - extraWords(b).length)[0];
+  if (isOtherLanguage(label)) {
+    return `“${label.trim().slice(0, 80)}” is another language. Open ${closer ? `“${closer}”` : `the result titled “${wanted}”`} instead.`;
+  }
+  if (closer && closer !== label && extraWords(label).length >= 3 && extraWords(closer).length <= 1) {
+    return `“${label.trim().slice(0, 80)}” is not the closest match to “${wanted}”. Open “${closer}” instead.`;
+  }
+  return null;
+}
+
+export interface ResultIssue {
+  title: string;
+  observation: string;
+  severity: number;
+}
+
+/** Concrete problems visible in a results page's text. Layout opinions are not included. */
+export function resultPageIssues(query: string, text: string): ResultIssue[] {
+  const issues: ResultIssue[] = [];
+  const name = query.trim() || "the search";
+  if (/no image available/i.test(text)) {
+    issues.push({
+      title: "A result has no product image",
+      observation: `The results for “${name}” include a card that says “No Image Available”, so that item cannot be identified from its picture.`,
+      severity: 3,
+    });
+  }
+  if (/\b0\.0\b/.test(text) && /rating|rated|stars?/i.test(text)) {
+    issues.push({
+      title: "A result shows a 0.0 rating",
+      observation: `The results for “${name}” include an item rated 0.0, which reads as a missing rating rather than a reviewed item.`,
+      severity: 2,
+    });
+  }
+  if (/[A-Za-z]{3}/.test(query) && !isOtherLanguage(query)) {
+    const named = ["Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali", "Marathi", "Gujarati", "Urdu"].filter((lang) =>
+      new RegExp(`\\b${lang}\\b`, "i").test(text),
+    );
+    const scripts = [
+      [/[\u0C00-\u0C7F]/, "Telugu"],
+      [/[\u0B80-\u0BFF]/, "Tamil"],
+      [/[\u0D00-\u0D7F]/, "Malayalam"],
+      [/[\u0900-\u097F]/, "Hindi"],
+    ].filter(([pattern]) => (pattern as RegExp).test(text)).map(([, lang]) => lang as string);
+    const langs = [...new Set([...named, ...scripts])];
+    if (langs.length) {
+      issues.push({
+        title: "Results include other-language editions",
+        observation: `The search for “${name}” mixes in ${langs.join(", ")} editions, so the list is not only the edition the query asked for.`,
+        severity: 3,
+      });
+    }
+  }
+  return issues;
+}
+
+export type PageStop = "results" | "product" | "cart";
+
+export function pageStop(text: string, url: string, startText = ""): PageStop {
+  if (/\b(shopping cart|your cart|cart summary)\b/i.test(text) || cartAdvanced(startText, text)) return "cart";
+  if (detailVisible(text, url)) return "product";
+  return "results";
 }
 
 function cleanPlace(raw: string): string | null {
@@ -261,14 +340,24 @@ export function resultCount(text: string): { n: string; noun: string; place: str
   return null;
 }
 
-/** "Mumbai results loaded with 114 OYOs, prices and ratings." The place is the searched suggestion, not a title fragment. */
-export function specificResultNote(endText: string, endTitle: string, searched = ""): string | null {
+/** "Mumbai results loaded with 114 OYOs, prices and ratings." The place keeps the typed casing. */
+export function specificResultNote(
+  endText: string,
+  endTitle: string,
+  searched = "",
+  page: PageStop = "results",
+  remembered: { n: string; noun: string } | null = null,
+): string | null {
   const sample = `${endTitle} ${endText}`.replace(/\s+/g, " ").trim();
-  const count = resultCount(sample);
-  const place = placeLabel(searched) || count?.place || null;
+  const here = resultCount(sample);
+  const count = here && /found/i.test(here.noun) ? here : remembered && /found/i.test(remembered.noun) ? remembered : here || remembered;
+  const place = placeLabel(searched) || here?.place || null;
   const prices = /(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d/.test(sample);
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
+  const listed = count ? ` The search listed ${count.n} ${count.noun}.` : "";
+  if (page === "cart") return `The cart contains ${place || "the item"}.${listed}`.replace("..", ".");
+  if (page === "product") return `Opened the ${place || "matching"} product page.${listed}`.replace("..", ".");
   if (place && count) return `${place} results loaded with ${joinAnd([`${count.n} ${count.noun}`, ...extras])}.`;
   if (place && extras.length) return `${place} results loaded with ${extras.join(" and ")}.`;
   if (place) return `${place} results loaded.`;
@@ -288,16 +377,26 @@ export function alignCompletedNote(
   evidenced: boolean,
   endTitle = "",
   searched = "",
+  page: PageStop = "results",
+  remembered: { n: string; noun: string } | null = null,
+  goal: TaskKind = "search",
 ): { status: "completed" | "partial"; notes: string } {
   if (!evidenced || stillLoading) {
+    const where = specificResultNote(endText, endTitle, searched, page, remembered);
+    const unfinished =
+      goal === "cart"
+        ? "Not marked completed: the item is not in the cart yet."
+        : goal === "details"
+          ? "Not marked completed: a listing page with a price or rooms was not reached."
+          : "Not marked completed: the settled page did not show the listings, prices, or ratings the task needed.";
     return {
       status: "partial",
       notes: stillLoading
         ? "Not marked completed: after waiting, the page was still showing placeholders rather than listings, prices, or ratings."
-        : "Not marked completed: the address changed, but the settled page did not show the listings, prices, or ratings the task needed.",
+        : [unfinished, where].filter(Boolean).join(" "),
     };
   }
-  const specific = specificResultNote(endText, endTitle, searched);
+  const specific = specificResultNote(endText, endTitle, searched, page, remembered);
   if (specific) return { status: "completed", notes: specific };
   const claimsPrices = /\bprices?\b/i.test(note);
   const claimsRatings = /\bratings?\b/i.test(note);
