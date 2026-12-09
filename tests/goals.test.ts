@@ -76,6 +76,14 @@ test("a trending book is kept as the subject, and a typed query replaces a match
     "bookstore",
   );
   assert.equal(shaped[0].title, "Find and add trending fiction book to the cart");
+  const named = applyTypedQuery(
+    { ...shaped[0], title: "Find and add trending book to the cart", success_criteria: "The cart contains trending book.", expected_outcome: "The cart shows trending book.", task_hints: ["search for trending book"] },
+    "Atomic Habits",
+  );
+  assert.equal(named.title, "Find and add Atomic Habits to the cart");
+  assert.equal(named.success_criteria, "The cart contains Atomic Habits.");
+  assert.equal(named.expected_outcome, "The cart shows Atomic Habits.");
+  assert.match((named.task_hints || []).join(" "), /Atomic Habits/);
   assert.match(shaped[0].scenario || "", /trending fiction book/);
   assert.match(shaped[0].success_criteria || "", /cart contains trending fiction book/);
   const generic = prepareUseCases(

@@ -40,14 +40,17 @@ function trimSubject(value: string): string {
 }
 
 function isGenericSubject(value: string): boolean {
-  return /^(matching item|matching product|item|product|book)$/i.test(value);
+  return /^(a |an )?(matching item|matching product|item|product|book)$/i.test(value.trim());
 }
 
 /** Once the agent types a real query, replace a generic "matching item" subject. */
 export function applyTypedQuery<U extends { title: string; scenario?: string; success_criteria?: string; expected_outcome?: string; task_hints?: string[] }>(useCase: U, typed: string): U {
   const subject = typed.trim();
-  if (subject.length < 3 || !/\ba matching item\b/i.test(`${useCase.title} ${(useCase.task_hints || []).join(" ")}`)) return useCase;
-  const swap = (value: string | undefined) => (value || "").replace(/a matching item/gi, subject);
+  const current = goalSubject(useCase);
+  const generic = isGenericSubject(current) || /^trending\b/i.test(current);
+  if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
+  const pattern = new RegExp(current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
+  const swap = (value: string | undefined) => (value || "").replace(pattern, subject);
   return {
     ...useCase,
     title: swap(useCase.title),

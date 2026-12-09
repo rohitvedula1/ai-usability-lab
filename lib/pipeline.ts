@@ -282,8 +282,8 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         status,
         statusNotes: [
           status === journeyStatus ? outcome?.notes || model?.notes || "" : `${outcome?.notes || ""} ${model?.notes || ""}`.trim(),
-          (journeyStatus === "completed" || model?.status === "completed") && status !== "completed"
-            ? "Not marked completed: the settled page did not show the listings, prices, or ratings the task needed."
+          (journeyStatus === "completed" || model?.status === "completed") && status !== "completed" && !/not marked completed/i.test(outcome?.notes || "")
+            ? "Not marked completed: the settled page did not show the outcome the task needed."
             : "",
         ]
           .filter(Boolean)

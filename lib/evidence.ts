@@ -33,9 +33,9 @@ export function isAgentProblem(message: string | null | undefined): boolean {
   );
 }
 
-/** A limitation written about the test agent, not about the site. */
+/** A limitation about the test agent. A note that the site repeats a pattern is kept. */
 export function isAgentLimitation(text: string): boolean {
-  return /\bagents?\b|\bharness\b|\brepetition\b|automation|test agent|trying to filter|could not click|failed to click/i.test(text);
+  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click)\b/i.test(text);
 }
 
 export function isAgentSideFinding(parts: { title: string; observation: string; why_it_matters?: string }): boolean {
@@ -121,6 +121,15 @@ export function cartAdvanced(startText: string, endText: string): boolean {
   return inCart.test(endText) && !inCart.test(startText);
 }
 
+/** A cart URL that lists an item with a quantity and a price. */
+export function cartPageReady(text: string, url: string): boolean {
+  const onCart = /\/cart\b/i.test(url) || /\bshopping cart\b/i.test(text);
+  if (!onCart) return false;
+  const qty = /\b(?:qty|quantity)\s*:?\s*[1-9]\d*\b/i.test(text);
+  const price = /(?:[₹$€£]\s?|\bRs\.?\s?)\d/.test(text);
+  return qty && price;
+}
+
 /** A product or listing page, not a results grid that merely has prices. */
 export function detailVisible(text: string, url: string): boolean {
   if (onResultsGrid(text, url)) return false;
@@ -181,7 +190,10 @@ export function completionSupported(input: CompletionInput): boolean {
   const startHasResults = resultsVisible(`${input.startTitle}\n${input.startText}`.slice(0, 2500));
   const newResults = endHasResults && (!startHasResults || moved || shifted);
   if (kind === "search" || kind === "browse") return newResults;
-  if (kind === "cart") return cartAdvanced(input.startText, `${input.endTitle}\n${input.endText}`);
+  if (kind === "cart") {
+    const end = `${input.endTitle}\n${input.endText}`;
+    return cartAdvanced(input.startText, end) || cartPageReady(end, input.endUrl);
+  }
   if (kind === "details") return (moved || shifted) && detailVisible(`${input.endTitle}\n${input.endText}`, input.endUrl);
   if (!moved && !shifted && !newResults) return false;
   const criteria = (input.successCriteria || "").trim();
@@ -319,11 +331,11 @@ function languagesIn(text: string): string[] {
 }
 
 /** Problems on result cards only. A language filter or nav link is not a card. */
-export function resultPageIssues(query: string, cards: readonly string[]): ResultIssue[] {
+export function resultPageIssues(query: string, cards: readonly string[], pageText = ""): ResultIssue[] {
   const issues: ResultIssue[] = [];
   const name = query.trim() || "the search";
   const priced = cards.filter((card) => isResultCard(card, query));
-  if (priced.some((card) => /no image available/i.test(card))) {
+  if (/no image available/i.test(pageText) || priced.some((card) => /no image available/i.test(card))) {
     issues.push({
       title: "A result has no product image",
       observation: `A result card for “${name}” says “No Image Available”, so that item cannot be identified from its picture.`,
@@ -357,6 +369,17 @@ export function resultPageIssues(query: string, cards: readonly string[]): Resul
     }
   }
   return issues;
+}
+
+/** The product page is a different language from an English query, or null. */
+export function foreignEdition(text: string, query: string): string | null {
+  if (!/[A-Za-z]{3}/.test(query) || isOtherLanguage(query)) return null;
+  const field = text.match(/\blanguage\b\s*[:\-]?\s*(hindi|english|telugu|tamil|malayalam|kannada|bengali|marathi|gujarati|urdu)\b/i);
+  if (field) return /^english$/i.test(field[1]) ? null : field[1][0].toUpperCase() + field[1].slice(1).toLowerCase();
+  const head = text.slice(0, 700);
+  const scripts = languagesIn(head);
+  if (scripts.length) return scripts[0];
+  return null;
 }
 
 /** @deprecated body-text helper kept for callers that pass a page blob. Prefer card titles. */
@@ -408,6 +431,7 @@ export function specificResultNote(
   searched = "",
   page: PageStop = "results",
   remembered: { n: string; noun: string } | null = null,
+  endUrl = "",
 ): string | null {
   const sample = `${endTitle} ${endText}`.replace(/\s+/g, " ").trim();
   const here = resultCount(sample);
@@ -416,13 +440,13 @@ export function specificResultNote(
   const prices = /(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d/.test(sample);
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
-  const listed = count ? ` The search listed ${count.n} ${count.noun}.` : "";
-  if (/added to cart successfully|\bgo to cart\b/i.test(sample)) {
-    const items = cartCount(sample);
+  const listed = count && page !== "cart" ? ` The search listed ${count.n} ${count.noun}.` : "";
+  if (page === "cart" || cartPageReady(sample, endUrl) || /added to cart successfully|\bgo to cart\b/i.test(sample)) {
+    const qty = sample.match(/\b(?:qty|quantity)\s*:?\s*([1-9]\d*)\b/i);
+    const items = cartCount(sample) ?? (qty ? Number(qty[1]) : null);
     const shown = items !== null ? ` The cart shows ${items} item${items === 1 ? "" : "s"}.` : "";
     return `Added ${place || "the item"} to the cart.${shown}`;
   }
-  if (page === "cart") return `The cart contains ${place || "the item"}.${listed}`.replace("..", ".");
   if (page === "product") return `Opened the ${place || "matching"} product page.${listed}`.replace("..", ".");
   if (place && count) return `${place} results loaded with ${joinAnd([`${count.n} ${count.noun}`, ...extras])}.`;
   if (place && extras.length) return `${place} results loaded with ${extras.join(" and ")}.`;
@@ -446,9 +470,13 @@ export function alignCompletedNote(
   page: PageStop = "results",
   remembered: { n: string; noun: string } | null = null,
   goal: TaskKind = "search",
+  endUrl = "",
 ): { status: "completed" | "partial"; notes: string } {
+  const cartDone = goal === "cart" && (cartAdvanced("", `${endTitle}\n${endText}`) || cartPageReady(`${endTitle}\n${endText}`, endUrl) || page === "cart" && cartPageReady(endText, endUrl));
+  if (cartDone && !stillLoading) {
+    return { status: "completed", notes: specificResultNote(endText, endTitle, searched, "cart", null, endUrl) || `Added ${placeLabel(searched) || "the item"} to the cart.` };
+  }
   if (!evidenced || stillLoading) {
-    const where = specificResultNote(endText, endTitle, searched, page, remembered);
     const unfinished =
       goal === "cart"
         ? "Not marked completed: the item is not in the cart yet."
@@ -459,10 +487,10 @@ export function alignCompletedNote(
       status: "partial",
       notes: stillLoading
         ? "Not marked completed: after waiting, the page was still showing placeholders rather than listings, prices, or ratings."
-        : [unfinished, where].filter(Boolean).join(" "),
+        : unfinished,
     };
   }
-  const specific = specificResultNote(endText, endTitle, searched, page, remembered);
+  const specific = specificResultNote(endText, endTitle, searched, page, remembered, endUrl);
   if (specific) return { status: "completed", notes: specific };
   const claimsPrices = /\bprices?\b/i.test(note);
   const claimsRatings = /\bratings?\b/i.test(note);

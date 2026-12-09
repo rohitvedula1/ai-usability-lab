@@ -95,8 +95,19 @@ export function pickSuggestion(options: readonly string[], query: string): numbe
   });
   if (exact >= 0) return exact;
   if (place >= 0) return place;
-  const extended = options.some((option) => normSuggestion(option).startsWith(`${wanted} `));
-  if (extended) return -1;
+  let author = -1;
+  let authorExtra = 99;
+  options.forEach((option, index) => {
+    const text = normSuggestion(option);
+    if (!text.startsWith(`${wanted} `)) return;
+    const extra = text.slice(wanted.length).trim().split(/\s+/).filter(Boolean);
+    if (extra.length >= 2 && extra.length <= 3 && extra.length < authorExtra) {
+      author = index;
+      authorExtra = extra.length;
+    }
+  });
+  if (author >= 0) return author;
+  if (options.some((option) => normSuggestion(option).startsWith(`${wanted} `))) return -1;
   return loose;
 }
 

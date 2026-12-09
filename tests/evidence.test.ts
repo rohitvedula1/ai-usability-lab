@@ -4,7 +4,9 @@ import {
   adjustedConfidence,
   alignCompletedNote,
   cartAdvanced,
+  cartPageReady,
   completionSupported,
+  foreignEdition,
   isAgentLimitation,
   isUnlistedNavigation,
   isAgentProblem,
@@ -342,6 +344,49 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
     1,
   );
   assert.equal(pickSuggestion(["the count of monte cristo barnes"], "The Count of Monte Cristo"), -1);
+  assert.equal(pickSuggestion(["atomic habits james clear"], "Atomic Habits"), 0);
+  assert.equal(pickSuggestion(["atomic habits", "atomic habits james clear"], "Atomic Habits"), 0);
+  const cartPage = "Shopping Cart Atomic Habits Qty 1 ₹339 Proceed to Checkout";
+  const cartNote = alignCompletedNote(
+    "The planner stopped.",
+    cartPage,
+    false,
+    false,
+    "Shopping Cart",
+    "Atomic Habits",
+    "results",
+    { n: "193", noun: "titles found" },
+    "cart",
+    "https://www.bookswagon.com/cart",
+  );
+  assert.equal(cartNote.status, "completed");
+  assert.equal(cartNote.notes, "Added Atomic Habits to the cart. The cart shows 1 item.");
+  assert.equal(cartNote.notes.includes("not in the cart") || cartNote.notes.includes("listings, prices"), false);
+  assert.equal(
+    completionSupported({
+      startUrl: "https://www.bookswagon.com/",
+      endUrl: "https://www.bookswagon.com/cart",
+      startTitle: "Books",
+      endTitle: "Shopping Cart",
+      startText: "Search for books",
+      endText: cartPage,
+      taskTitle: "Find and add Atomic Habits to the cart",
+      successCriteria: "The cart contains Atomic Habits.",
+    }),
+    true,
+  );
+  assert.equal(
+    foreignEdition("Atomic Habits: Chote Badlav, Asadharan Parinaam Product Details Language: Hindi Rs 339 Add To Cart", "Atomic Habits"),
+    "Hindi",
+  );
+  assert.equal(foreignEdition("Atomic Habits Language: English Rs 1908 Add To Cart", "Atomic Habits"), null);
+  assert.ok(
+    resultPageIssues("Atomic Habits", ["32% OFFAtomic HabitsJames Clear4.8₹339₹499"], "193 titles found No Image Available").some((issue) =>
+      /No Image Available/.test(issue.observation),
+    ),
+  );
+  assert.equal(isAgentLimitation("Agent repetition during search interactions."), true);
+  assert.equal(isAgentLimitation("The footer repeats the same links on every page."), false);
   assert.equal(cartAdvanced("Search results", "Added to cart successfully! Go to Cart"), true);
   assert.equal(
     specificResultNote("Added to cart successfully! Go to Cart 1", "The Count of Monte Cristo", "The Count of Monte Cristo"),

@@ -10,6 +10,7 @@ import {
   alignCompletedNote,
   completionSupported,
   cartAdvanced,
+  cartPageReady,
   isAgentProblem,
   isLoginPrompt,
   newSiteError,
@@ -18,6 +19,7 @@ import {
   pageStop,
   PLACEHOLDERS_REMAINED,
   resultClickRejection,
+  foreignEdition,
   resultCount,
   resultPageIssues,
   taskKind,
@@ -191,6 +193,7 @@ export async function runUseCaseJourney(opts: {
     const recentKeys: string[] = [];
     const deadLabels = new Set<string>();
     let holdSearch = false;
+    let returnedForEdition = false;
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
     const seenIssues = new Set<string>();
@@ -202,7 +205,7 @@ export async function runUseCaseJourney(opts: {
       const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
       if (!step?.screenshotId || (!count && !product)) return;
       const sources = product ? [text.slice(0, 1500), ...cards] : cards;
-      for (const issue of resultPageIssues(searchedFor, sources)) {
+      for (const issue of resultPageIssues(searchedFor, sources, text)) {
         if (!imagesReady && /image/i.test(issue.title)) continue;
         if (seenIssues.has(issue.title)) continue;
         seenIssues.add(issue.title);
@@ -220,6 +223,7 @@ export async function runUseCaseJourney(opts: {
         pageStop(text, url, startSnap.bodyText),
         seenCount,
         taskKind(taskEvidence(opts.useCase)),
+        url,
       );
       status = aligned.status;
       notes = aligned.notes;
@@ -328,6 +332,12 @@ export async function runUseCaseJourney(opts: {
           }
         }
         let language: string | null = null;
+        if (action.type === "click" && /add to cart/i.test(element?.name || "")) {
+          const edition = foreignEdition(snap.bodyText, searchedFor);
+          if (edition) {
+            offPage = `This product is the ${edition} edition. Go back and open a different result for “${searchedFor}”.`;
+          }
+        }
         if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
           const own = await page
             .locator(`[data-aul-id="${element.id}"]`)
@@ -426,6 +436,14 @@ export async function runUseCaseJourney(opts: {
           opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
         rememberLinks(afterSnap.elements);
+        const edition = foreignEdition(afterSnap.bodyText, searchedFor);
+        if (edition && !returnedForEdition && /\/(book|product|p)\b/i.test(page.url())) {
+          returnedForEdition = true;
+          stuck = `This product is the ${edition} edition of “${searchedFor}”. Go back to the results and open a different result.`;
+          await page.goBack({ timeout: 8_000 }).catch(() => {});
+          replan = true;
+          break;
+        }
         noteResults(afterSnap.bodyText, afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
         if (performed.suggestion) {
           const sugLabel =
@@ -511,7 +529,7 @@ export async function runUseCaseJourney(opts: {
       ...taskEvidence(opts.useCase),
       stillLoading: lastSettle.stillLoading,
     });
-    if (status !== "completed" && taskKind(taskEvidence(opts.useCase)) === "cart" && cartAdvanced(startSnap.bodyText, endSnap.bodyText)) {
+    if (status !== "completed" && taskKind(taskEvidence(opts.useCase)) === "cart" && (cartAdvanced(startSnap.bodyText, `${endSnap.title}\n${endSnap.bodyText}`) || cartPageReady(`${endSnap.title}\n${endSnap.bodyText}`, page.url()))) {
       status = "completed";
       evidenced = true;
     }
