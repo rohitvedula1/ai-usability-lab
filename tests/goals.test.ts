@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTypedQuery, prepareUseCases, siteJourney } from "../lib/goals.ts";
+import { applyTypedQuery, prepareUseCases, shopScenario, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -92,7 +92,8 @@ test("a trending book is kept as the subject, and a typed query replaces a match
     "The Midnight Library",
   );
   assert.equal(midnight.title, "Add The Midnight Library to the cart");
-  assert.equal(midnight.scenario, "Aarav notices The Midnight Library on the homepage.");
+  assert.equal(midnight.scenario, shopScenario("The Midnight Library"));
+  assert.doesNotMatch(midnight.scenario || "", /homepage/);
   assert.equal(midnight.success_criteria, "The cart contains The Midnight Library.");
   assert.equal(midnight.expected_outcome, "The Midnight Library is added.");
   assert.equal(midnight.task_hints?.[0], "find The Midnight Library");

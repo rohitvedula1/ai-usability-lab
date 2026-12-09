@@ -330,13 +330,37 @@ export function resultClickRejection(query: string, label: string, candidates: r
 
 /** What the report shows for a skipped action. The planner still gets the longer instruction separately. */
 export function userStepNote(action: string, target: string): string {
-  const name = target.trim() || "that control";
+  if (action === "press") return "Pressed Enter, and it was not used.";
+  const name = target.trim();
+  if (!name || name.toLowerCase() === action.toLowerCase()) return `Skipped ${action}.`;
   return `Skipped ${action} on “${name.slice(0, 80)}”.`;
 }
 
+export function editionPhrase(edition: string): string {
+  if (/^another language$/i.test(edition)) return "a different-language edition";
+  return `the ${edition} edition`;
+}
+
 export function wrongEditionNote(query: string, edition: string): string {
-  const which = edition === "another language" ? "a different-language" : `the ${edition}`;
-  return `The cart has ${which} edition of “${query.trim() || "the item"}”, not the edition in the query's language.`;
+  const which = /^another language$/i.test(edition) ? "a different-language edition" : `the ${edition} edition`;
+  return `The cart has ${which} of “${query.trim() || "the item"}”, not the edition in the query's language.`;
+}
+
+/** Travel waits for a place suggestion. A shop search can press Enter when the list never loads. */
+export function searchSubmitBlock(holdSearch: boolean, shop: boolean): string | null {
+  if (!holdSearch || shop) return null;
+  return "Search was not pressed because a place suggestion has not been chosen yet. Choose the place from the list first.";
+}
+
+/** A cart task must open results before a product address, even if that address was a link on the homepage. */
+export function directProductJump(input: { cartTask: boolean; sawResults: boolean; url: string }): string | null {
+  if (!input.cartTask || input.sawResults) return null;
+  if (!/\/(?:book|product)\b/i.test((input.url || "").split("?")[0] || "")) return null;
+  return "Press Enter to open the search results, then click a visible result. Do not open a product address directly.";
+}
+
+export function resultsPageSeen(url: string, text: string): boolean {
+  return /search-books|\/search\b|titles found|results for/i.test(`${url}\n${text}`);
 }
 
 export function isInternalLimitNote(text: string): boolean {
@@ -402,7 +426,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
       severity: 2,
     });
   }
-  if (priced.some((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card))) {
+  if (priced.some((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card)) || /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText)) {
     issues.push({
       title: "A result shows 0.0",
       observation: `A result card for “${name}” shows 0.0 next to the price.`,
@@ -540,31 +564,9 @@ export function abandonsToHome(input: { cartTask: boolean; searched: boolean; ca
   return normalizeAuditUrl(input.destination) === normalizeAuditUrl(input.startUrl);
 }
 
-const ORDINARY_ENGLISH = new Set(
-  "about after again also and any are back best book books both break build change changes clear copy copies during each easy edition every few first for from good great guide hard hardcover have into just large last life like little many more most much new not off old ones only other over paperback people personal power practical proven remarkable result results same simple small some such than that the their them then these they this those through time tiny under very way ways what when where which while with within without world year years your".split(
-    " ",
-  ),
-);
-
-/** The h1 subtitle only. "Chote Badlav, Asadharan Parinaam" is not English. An author after the title is not read. */
-export function foreignSubtitle(titleLine: string, query: string): boolean {
-  const parts = titleLine.split(":");
-  if (parts.length < 2) return false;
-  const queryWords = new Set(
-    query
-      .toLowerCase()
-      .split(/[^a-z]+/)
-      .filter((word) => word.length >= 3),
-  );
-  const words = parts
-    .slice(1)
-    .join(":")
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter((word) => word.length >= 4 && !queryWords.has(word));
-  if (words.length < 2) return false;
-  const unknown = words.filter((word) => !ORDINARY_ENGLISH.has(word));
-  return unknown.length >= 2 && unknown.length * 2 >= words.length;
+/** Unknown English words are not a language. Only a language name or another script counts. */
+export function foreignSubtitle(_titleLine: string, _query: string): boolean {
+  return false;
 }
 
 /**
@@ -596,7 +598,6 @@ export function foreignEdition(
   const visual = `${titleLine}\n${(extras?.alts || []).join("\n")}`;
   const script = SCRIPT_LANGUAGES.find(([pattern]) => pattern.test(visual));
   if (script) return script[1];
-  if (foreignSubtitle(titleLine, query)) return "another language";
   return null;
 }
 

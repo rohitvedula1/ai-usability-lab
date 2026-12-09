@@ -25,7 +25,11 @@ import {
   abandonsToHome,
   foreignEdition,
   isProductUrl,
+  directProductJump,
+  editionPhrase,
   productFailureNote,
+  resultsPageSeen,
+  searchSubmitBlock,
   userStepNote,
   withLanguageTokens,
   wrongEditionNote,
@@ -137,6 +141,7 @@ export async function runUseCaseJourney(opts: {
   maxReplans: number;
   deadline: number;
   onScreenshot: (jpeg: Buffer, label: string, url: string) => Promise<string>;
+  onRetitle?: (previous: string, next: string) => void;
 }): Promise<JourneyOutcome> {
   const safe = await newSafeContext(opts.browser, opts.pinnedHost);
   let page = await safe.context.newPage();
@@ -225,6 +230,8 @@ export async function runUseCaseJourney(opts: {
     const recentKeys: string[] = [];
     const deadLabels = new Set<string>();
     let holdSearch = false;
+    let sawResults = resultsPageSeen(page.url(), snap.bodyText);
+    const shopTask = taskKind(taskEvidence(opts.useCase)) === "cart";
     let returnedForEdition = false;
     let productFailure = "";
     let addedForeign: string | null = null;
@@ -237,7 +244,7 @@ export async function runUseCaseJourney(opts: {
       const step = steps[steps.length - 1];
       if (!step?.screenshotId || isProductUrl(step.url) || /\/cart\b/i.test(step.url)) return;
       const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
-      if (!count && !product && !/no image available/i.test(text)) return;
+      if (!count && !product && !/no image available/i.test(text) && !/(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(text)) return;
       step.imagesReady = imagesReady;
       const sources = product ? [text.slice(0, 1500), ...cards] : cards;
       const view: IssueStep[] = steps.map((item) => ({
@@ -251,6 +258,11 @@ export async function runUseCaseJourney(opts: {
         item.resultIssues = view[index].resultIssues;
       });
     };
+    noteResults(
+      visiblePageText(snap.bodyText, snap.imageAlts, snap.placeholderCovers),
+      snap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+      lastSettle.imagesReady,
+    );
     const finishNote = (text: string, title: string, url: string, evidencedNow: boolean, stillLoading: boolean) => {
       const aligned = alignCompletedNote(
         notes,
@@ -383,15 +395,21 @@ export async function runUseCaseJourney(opts: {
           offPage = "Do not go back to the homepage. Return to the results and open another edition.";
         }
         if (action.type === "navigate" && action.url) {
-          if (isUnlistedNavigation(action.url, [...seenUrls])) {
+          const jumped = directProductJump({ cartTask, sawResults, url: action.url });
+          if (jumped) offPage = jumped;
+          else if (isUnlistedNavigation(action.url, [...seenUrls])) {
             offPage = "That address was not a link on the page. Click a visible result instead of typing a product URL.";
           }
+        }
+        if (action.type === "click" && element?.href) {
+          const jumped = directProductJump({ cartTask, sawResults, url: element.href });
+          if (jumped && searchedFor) offPage = jumped;
         }
         let language: string | null = null;
         if (action.type === "click" && /add to cart/i.test(element?.name || "")) {
           const edition = foreignEdition(snap.bodyText, searchedFor, { title: snap.productTitle, alts: snap.imageAlts, details: snap.productDetails });
           if (edition) {
-            offPage = `This product is the ${edition} edition. Go back and open a different result for “${searchedFor}”.`;
+            offPage = `This product is ${editionPhrase(edition)}. Go back and open a different result for “${searchedFor}”.`;
           }
         }
         if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
@@ -422,24 +440,24 @@ export async function runUseCaseJourney(opts: {
           labelKey && deadLabels.has(labelKey)
             ? `“${element?.name}” already did nothing or led to an error. Do not use it again, and do not press Search to continue that attempt. Type into the main search field.`
             : null;
-        const searchBlocked =
-          holdSearch && isSearchSubmit({ type: action.type, key: action.key }, element?.name || action.reason || "")
-            ? "Search was not pressed because a destination suggestion has not been chosen yet. Pick the matching city from the list first."
-            : null;
+        const searchBlocked = isSearchSubmit({ type: action.type, key: action.key }, element?.name || action.reason || "")
+          ? searchSubmitBlock(holdSearch, shopTask)
+          : null;
         const rejection =
           action.type === "scroll" || action.type === "wait"
             ? null
             : offPage || language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
-          stuck = `${rejection} Skipped ${action.type} on “${element?.name || action.targetId || "that control"}”.`;
+          const plain = userStepNote(action.type, element?.name || action.key || action.targetId || "that control");
+          stuck = `${rejection} ${plain}`;
           push({
             action: action.type,
-            target: element?.name || action.targetId || action.type,
-            note: userStepNote(action.type, element?.name || action.targetId || action.type),
+            target: element?.name || action.key || action.targetId || action.type,
+            note: plain,
             url: page.url(),
             screenshotId: null,
-            problem: rejection,
+            problem: plain,
             agentIssue: true,
           });
           if (repeatSkips >= SKIP_BUDGET) {
@@ -504,7 +522,9 @@ export async function runUseCaseJourney(opts: {
         }
         if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
           searchedFor = action.text.trim();
+          const previousTitle = opts.useCase.title;
           const updated = applyTypedQuery(opts.useCase, searchedFor);
+          if (updated.title !== previousTitle) opts.onRetitle?.(previousTitle, updated.title);
           opts.useCase.title = updated.title;
           opts.useCase.scenario = updated.scenario || opts.useCase.scenario;
           opts.useCase.success_criteria = updated.success_criteria || opts.useCase.success_criteria;
@@ -546,47 +566,45 @@ export async function runUseCaseJourney(opts: {
           if (alreadyInCart) addedForeign = edition;
           else if (!returnedForEdition) {
             returnedForEdition = true;
-            stuck = `This product is the ${edition} edition of “${searchedFor}”. Go back to the results and open a different result.`;
+            stuck = `This product is ${editionPhrase(edition)} of “${searchedFor}”. Go back to the results and open a different result.`;
             await page.goBack({ timeout: 8_000 }).catch(() => {});
             replan = true;
             break;
           }
         }
+        if (resultsPageSeen(page.url(), afterSnap.bodyText)) sawResults = true;
         if (performed.suggestion) {
-          const sugLabel =
-          performed.suggestion.picked
-            ? "suggestion selected"
-            : performed.suggestion.loadingSeen
-              ? "suggestions loading"
-              : "suggestion list";
-        const sugShot = await capture(`${opts.useCase.id} ${sugLabel}: ${performed.suggestion.picked || performed.suggestion.note}`, true);
-          push({
-            action: "suggestion",
-            target: performed.suggestion.picked || "suggestion list",
-            note: performed.suggestion.note,
-            url: page.url(),
-            screenshotId: sugShot,
-            problem: performed.suggestion.picked ? null : performed.suggestion.note,
-            agentIssue: !performed.suggestion.picked,
-          });
-          notePlaceholders();
-          const settled = await snapshotPage(page).catch(() => afterSnap);
-          noteResults(
-            visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers),
-            settled.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
-            lastSettle.imagesReady,
-          );
           if (performed.suggestion.picked) {
+            const sugShot = await capture(`${opts.useCase.id} suggestion selected: ${performed.suggestion.picked}`, true);
+            push({
+              action: "suggestion",
+              target: performed.suggestion.picked,
+              note: `Selected “${performed.suggestion.picked}”.`,
+              url: page.url(),
+              screenshotId: sugShot,
+              problem: null,
+              agentIssue: false,
+            });
+            notePlaceholders();
+            const settled = await snapshotPage(page).catch(() => afterSnap);
+            noteResults(
+              visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers),
+              settled.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+              lastSettle.imagesReady,
+            );
             const picked = performed.suggestion.picked;
             searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;
             holdSearch = false;
             stuck = "";
             for (const label of ["search", "find", "go"]) deadLabels.delete(label);
+          } else if (shopTask) {
+            holdSearch = false;
+            stuck = "The suggestion list did not load. Press Enter to open the search results, then click a result.";
           } else {
             holdSearch = true;
             stuck = performed.suggestion.loadingSeen
-              ? "Suggestions were still loading. Do not press Search yet. When the list appears, choose the matching city."
-              : "No suggestion was selected. Choose the matching city from the list before pressing Search.";
+              ? "Suggestions were still loading. Do not press Search yet. When the list appears, choose the matching place."
+              : "No suggestion was selected. Choose the matching place from the list before pressing Search.";
           }
         }
         if (performed.hardStop) {
@@ -890,7 +908,7 @@ export async function settleSuggestions(page: Page, query: string): Promise<{ no
   let options: { text: string; id: string }[] = [];
   await page.waitForTimeout(350);
   await page.waitForLoadState("networkidle", { timeout: 2_000 }).catch(() => {});
-  while (Date.now() - started < 4_500) {
+  while (Date.now() - started < 8_000) {
     const state = await readSuggestions(page, query);
     if (state.loading) loadingSeen = true;
     options = state.options;
@@ -960,9 +978,18 @@ async function readSuggestions(page: Page, query: string): Promise<{ loading: bo
         if (near) nodes.add(el);
       });
     }
-    const busy = document.querySelector("[aria-busy='true'], [class*='spinner' i], [class*='loading' i]");
+    const busy = document.querySelector("[aria-busy='true'], [class*='spinner' i], [class*='loading' i], [class*='skeleton' i], [class*='shimmer' i]");
     const blob = clean(document.body?.innerText).slice(0, 2500);
-    const loading = Boolean((busy && visible(busy)) || /[●•⋯…]{2,}/.test(blob));
+    let bars = 0;
+    if (inputRect) {
+      for (const el of Array.from(document.querySelectorAll("div, span, li"))) {
+        const rect = (el as HTMLElement).getBoundingClientRect();
+        const near = rect.top >= inputRect.bottom - 8 && rect.top < inputRect.bottom + 320 && Math.abs(rect.left - inputRect.left) < 480;
+        if (!near || !visible(el)) continue;
+        if (rect.height >= 6 && rect.height <= 28 && rect.width > 100 && clean(el.textContent).length < 2) bars += 1;
+      }
+    }
+    const loading = Boolean((busy && visible(busy)) || /[●•⋯…]{2,}/.test(blob) || bars >= 3);
     const candidates: SuggestionCandidate[] = [];
     for (const el of nodes) {
       if (!visible(el)) continue;

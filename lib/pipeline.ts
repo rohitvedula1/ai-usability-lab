@@ -203,6 +203,10 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           maxReplans: limits.maxReplans(),
           deadline,
           onScreenshot: (jpeg, label, url) => addShot(jpeg, label, url),
+          onRetitle: (previous, next) => {
+            if (!previous || previous === next) return;
+            for (const shot of screenshots) shot.label = shot.label.split(previous).join(next);
+          },
         });
       } catch (error) {
         return {

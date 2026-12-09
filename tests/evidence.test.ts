@@ -13,11 +13,13 @@ import {
   completionSupported,
   abandonsToHome,
   dedupeFindings,
+  directProductJump,
   foreignEdition,
   foreignSubtitle,
   identicalShot,
   isInternalLimitNote,
   productFailureNote,
+  searchSubmitBlock,
   userStepNote,
   withLanguageTokens,
   wrongEditionNote,
@@ -457,9 +459,35 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
       title: "Atomic Habits: Chote Badlav, Asadharan Parinaam",
       alts: ["Cover of Atomic Habits"],
     }),
-    "another language",
+    null,
   );
-  assert.equal(foreignSubtitle("Atomic Habits: An Easy and Proven Way to Build Good Habits", "Atomic Habits"), false);
+  assert.equal(
+    foreignEdition("Add to cart", "Atomic Habits", {
+      title: "Atomic Habits: Chote Badlav, Asadharan Parinaam",
+      details: "Product Details\nLanguage: Hindi",
+    }),
+    "Hindi",
+  );
+  for (const title of [
+    "Deep Work: Rules for Focused Success in a Distracted World",
+    "Sapiens: A Brief History of Humankind",
+    "The Psychology of Money: Timeless Lessons on Wealth, Greed, and Happiness",
+    "Rich Dad Poor Dad: What the Rich Teach Their Kids About Money",
+    "Ikigai: The Japanese Secret to a Long and Happy Life",
+    "The Alchemist: A Fable About Following Your Dream",
+    "Mindset: The New Psychology of Success",
+  ]) {
+    assert.equal(foreignSubtitle(title, title.split(":")[0].trim()), false);
+    assert.equal(foreignEdition("Add to Cart", title.split(":")[0].trim(), { title }), null);
+  }
+  assert.equal(searchSubmitBlock(true, true), null);
+  assert.match(searchSubmitBlock(true, false) || "", /place suggestion/);
+  assert.match(
+    directProductJump({ cartTask: true, sawResults: false, url: "https://www.bookswagon.com/book/atomic-habits-james-clear/9781847941831" }) || "",
+    /Press Enter/,
+  );
+  assert.equal(directProductJump({ cartTask: true, sawResults: true, url: "https://www.bookswagon.com/book/atomic-habits-james-clear/9781847941831" }), null);
+  assert.equal(userStepNote("press", "press").includes("“press”"), false);
   assert.equal(foreignEdition("James Clear Penguin", "Atomic Habits", { title: "Atomic Habits" }), null);
   const liveCart = "Shopping Cart Atomic Habits By James Clear ₹339 ₹499 You Save 32% 1 Move to Wishlist Subtotal ₹339 Delivery & Charges ₹39 Total Amount ₹378 Proceed to Checkout";
   assert.equal(

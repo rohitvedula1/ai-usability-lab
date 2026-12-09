@@ -55,10 +55,12 @@ export function applyTypedQuery<U extends { title: string; scenario?: string; su
   if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
   const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
   const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
+  const scenario = swap(useCase.scenario);
+  const homepageClick = /from the homepage|clicks on|on the homepage/i.test(scenario);
   return {
     ...useCase,
     title: swap(useCase.title),
-    scenario: swap(useCase.scenario),
+    scenario: homepageClick ? shopScenario(subject) : scenario,
     success_criteria: swap(useCase.success_criteria),
     expected_outcome: swap(useCase.expected_outcome),
     task_hints: (useCase.task_hints || []).map((hint) => swap(hint)),
@@ -89,16 +91,16 @@ function rank(useCase: GoalFields, site: SiteJourney): number {
   return kind === "cart" || kind === "details" ? 2 : 1;
 }
 
+export function shopScenario(subject: string): string {
+  return dropDoubleArticle(`Search for ${subject}, open a result, and add it to the cart.`);
+}
+
 function asCart<U extends GoalFields>(useCase: U): U {
   const subject = goalSubject(useCase);
   return {
     ...useCase,
     title: dropDoubleArticle(`Find and add ${subject} to the cart`),
-    scenario: dropDoubleArticle(
-      useCase.scenario
-        ? `${useCase.scenario.replace(/\s+$/, "").replace(/\.$/, "")}. The goal is to find ${subject} and add it to the cart, before checkout.`
-        : `Find ${subject} and add it to the cart.`,
-    ),
+    scenario: shopScenario(subject),
     success_criteria: dropDoubleArticle(`The cart contains ${subject}.`),
     expected_outcome: dropDoubleArticle(`The cart shows ${subject}, before checkout.`),
     task_hints: [`search for ${subject}`, "open the result in the same language as the query", "add it to the cart"].map(dropDoubleArticle),
