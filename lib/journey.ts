@@ -169,6 +169,7 @@ export async function runUseCaseJourney(opts: {
     const recentKeys: string[] = [];
     const deadLabels = new Set<string>();
     let holdSearch = false;
+    let searchedFor = "";
     const SKIP_BUDGET = 8;
     let stuck = "";
     let repeatSkips = 0;
@@ -245,7 +246,7 @@ export async function runUseCaseJourney(opts: {
               successCriteria: opts.useCase.success_criteria,
               stillLoading: lastSettle.stillLoading,
             });
-            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow, now.title);
+            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow, now.title, searchedFor);
             status = aligned.status;
             notes = aligned.notes;
           }
@@ -343,6 +344,7 @@ export async function runUseCaseJourney(opts: {
           });
           notePlaceholders();
           if (performed.suggestion.picked) {
+            searchedFor = performed.suggestion.picked;
             holdSearch = false;
             stuck = "";
             for (const label of ["search", "find", "go"]) deadLabels.delete(label);
@@ -407,7 +409,7 @@ export async function runUseCaseJourney(opts: {
       stillLoading: lastSettle.stillLoading,
     });
     if (status === "completed") {
-      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced, endSnap.title);
+      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced, endSnap.title, searchedFor);
       status = aligned.status;
       notes = aligned.notes;
       evidenced = status === "completed";

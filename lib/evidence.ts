@@ -67,7 +67,7 @@ export function resultsVisible(text: string): boolean {
   const sample = text.replace(/\s+/g, " ");
   const prices = sample.match(/[₹$€£]\s?\d[\d,]*/g) || [];
   const counts =
-    /\b\d[\d,]*\s+(?:oyo|hotels?|results?|rooms?|properties|products?|items?|listings?|books?)\b/i.test(sample) ||
+    /\b\d[\d,]*\s+(?:oyo|hotels?|results?|properties|products?|items?|listings?|books?)\b/i.test(sample) ||
     /\b(?:showing|we found|found)\s+\d[\d,]*/i.test(sample);
   return prices.length >= 2 || counts;
 }
@@ -161,22 +161,54 @@ export function adjustedConfidence(finding: {
   return finding.confidence;
 }
 
-/** "Chennai results loaded with 139 OYOs, prices and ratings." Counts come from the page, not the planner. */
-export function specificResultNote(endText: string, endTitle: string): string | null {
+const NOT_A_PLACE = /^(starting|upto|up|off|save|hotels?|oyos?|from|at|with|and|the|search|price|prices|rating|ratings|room|rooms|guest|guests|adults?|nights?)$/i;
+
+/** First locality of a suggestion or query: "Mumbai, Maharashtra, India" → "Mumbai". */
+export function placeLabel(searched: string): string | null {
+  const first = searched.split(",")[0]?.replace(/\s+/g, " ").trim() || "";
+  return cleanPlace(first);
+}
+
+function cleanPlace(raw: string): string | null {
+  const words: string[] = [];
+  for (const word of raw.replace(/[@₹$€£].*$/, "").trim().split(/\s+/)) {
+    if (!word || NOT_A_PLACE.test(word) || /^\d/.test(word)) break;
+    words.push(word);
+    if (words.length >= 3) break;
+  }
+  if (!words.length) return null;
+  const place = words.join(" ");
+  if (place.length < 2 || place.length > 40) return null;
+  return place;
+}
+
+/** A result count such as "114 OYOs in" or "24 hotels". Room, guest, adult, and night numbers are not counts. */
+export function resultCount(text: string): { n: string; noun: string; place: string | null } | null {
+  const re = /\b(\d[\d,]*)\s+(OYOs?|hotels?|results?|properties|products?|items?|listings?|books?)\b(?:\s+in\s+([^,.\n]+))?/gi;
+  for (const match of text.matchAll(re)) {
+    const noun = match[2];
+    if (/^(rooms?|guests?|adults?|nights?|children|kids)$/i.test(noun)) continue;
+    return { n: match[1], noun, place: match[3] ? cleanPlace(match[3]) : null };
+  }
+  return null;
+}
+
+/** "Mumbai results loaded with 114 OYOs, prices and ratings." The place is the searched suggestion, not a title fragment. */
+export function specificResultNote(endText: string, endTitle: string, searched = ""): string | null {
   const sample = `${endTitle} ${endText}`.replace(/\s+/g, " ").trim();
-  const count = sample.match(/\b(\d[\d,]*)\s+(OYOs?|hotels?|results?|rooms?|properties|products?|items?|listings?|books?)\b/i);
-  const place = sample.match(/\b(?:in|for)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/);
+  const count = resultCount(sample);
+  const place = placeLabel(searched) || count?.place || null;
   const prices = /[₹$€£]\s?\d/.test(sample);
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
-  if (count && place) {
-    return `${place[1]} results loaded with ${joinAnd([`${count[1]} ${count[2]}`, ...extras])}.`;
-  }
+  if (place && count) return `${place} results loaded with ${joinAnd([`${count.n} ${count.noun}`, ...extras])}.`;
+  if (place && extras.length) return `${place} results loaded with ${extras.join(" and ")}.`;
+  if (place) return `${place} results loaded.`;
   if (count) {
     const tail = extras.length ? ` with ${extras.join(" and ")}` : "";
-    return `${count[1]} ${count[2]} loaded${tail}.`;
+    return `${count.n} ${count.noun} loaded${tail}.`;
   }
-  if (place && extras.length) return `${place[1]} results loaded with ${extras.join(" and ")}.`;
+  if (extras.length) return `Results loaded with ${extras.join(" and ")}.`;
   return null;
 }
 
@@ -187,6 +219,7 @@ export function alignCompletedNote(
   stillLoading: boolean,
   evidenced: boolean,
   endTitle = "",
+  searched = "",
 ): { status: "completed" | "partial"; notes: string } {
   if (!evidenced || stillLoading) {
     return {
@@ -196,7 +229,7 @@ export function alignCompletedNote(
         : "Not marked completed: the address changed, but the settled page did not show the listings, prices, or ratings the task needed.",
     };
   }
-  const specific = specificResultNote(endText, endTitle);
+  const specific = specificResultNote(endText, endTitle, searched);
   if (specific) return { status: "completed", notes: specific };
   const claimsPrices = /\bprices?\b/i.test(note);
   const claimsRatings = /\bratings?\b/i.test(note);

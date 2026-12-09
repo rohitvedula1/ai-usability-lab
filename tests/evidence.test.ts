@@ -106,6 +106,18 @@ test("completion needs a new url, results, or a genuinely different screen", () 
   );
   const chennai = "139 OYOs in Chennai Hotel One rating 4.2 ₹1200 Hotel Two rating 4.5 ₹980";
   assert.equal(specificResultNote(chennai, "Hotels in Chennai"), "Chennai results loaded with 139 OYOs, prices and ratings.");
+  const mumbaiTitle = "Hotels in Mumbai Starting @ ₹441 - Upto 88% OFF on 114 Mumbai Hotels";
+  const mumbaiBody = "1 Room, 1 Guest Search Filters 114 OYOs in Mumbai, Maharashtra, India Price ₹441 ₹8900 rating 4.3 Hotel Two ₹2100 rating 4.1";
+  assert.equal(
+    specificResultNote(mumbaiBody, mumbaiTitle, "Mumbai, Maharashtra, India"),
+    "Mumbai results loaded with 114 OYOs, prices and ratings.",
+  );
+  assert.equal(specificResultNote(mumbaiBody, mumbaiTitle), "Mumbai results loaded with 114 OYOs, prices and ratings.");
+  assert.equal(
+    specificResultNote("1 Room, 1 Guest Price ₹441 rating 4.2", mumbaiTitle, "Mumbai, Maharashtra, India"),
+    "Mumbai results loaded with prices and ratings.",
+  );
+  assert.equal(specificResultNote("1 Room, 1 Guest", mumbaiTitle), "Results loaded with prices.");
   const aligned = alignCompletedNote("Hotels are displayed with prices and ratings.", chennai, false, true, "Hotels in Chennai");
   assert.equal(aligned.status, "completed");
   assert.equal(aligned.notes, "Chennai results loaded with 139 OYOs, prices and ratings.");
