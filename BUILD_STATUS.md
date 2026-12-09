@@ -44,6 +44,7 @@
 - A finding must name a visible element and what the persona could not do, was misled by, or had to work around. Opinions about density, clutter, or cognitive load are dropped. High confidence is kept only when the screenshot shows that failure.
 - Zero findings is a valid report. A completed task with no findings scores 1.0.
 - A completed search note cites the count and place from the settled page, for example "Chennai results loaded with 139 OYOs, prices and ratings." The place comes from the selected suggestion. The count is a phrase such as "114 OYOs in", not "1 Room" or the word "Starting" in the title.
+- Completion looks at the task (title, scenario, hints, and success line) and the settled page. A search is complete when the page shows a result count, prices, or listings, including when the success line says "properties" or "stays" rather than "hotels". An add-to-cart task is complete when the cart count grows or the page says the item was added. Discovery is told to write goals ("find stays in Bangalore"), not UI paths such as quick city buttons.
 
 Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where the other spec files still describe static page views, two personas, or Claude as the only model, this file and the Phase 0 section of `claude_md_master_build_brief.md` are the ones to follow.
 

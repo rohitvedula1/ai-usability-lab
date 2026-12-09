@@ -243,7 +243,7 @@ export async function runUseCaseJourney(opts: {
             const now = await snapshotPage(page).catch(() => snap);
             const evidencedNow = completionSupported({
               ...evidenceInput(startSnap, now),
-              successCriteria: opts.useCase.success_criteria,
+              ...taskEvidence(opts.useCase),
               stillLoading: lastSettle.stillLoading,
             });
             const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow, now.title, searchedFor);
@@ -405,7 +405,7 @@ export async function runUseCaseJourney(opts: {
     const endSnap = await snapshotPage(page).catch(() => startSnap);
     let evidenced = completionSupported({
       ...evidenceInput(startSnap, endSnap),
-      successCriteria: opts.useCase.success_criteria,
+      ...taskEvidence(opts.useCase),
       stillLoading: lastSettle.stillLoading,
     });
     if (status === "completed") {
@@ -428,6 +428,15 @@ export async function runUseCaseJourney(opts: {
 
 function evidenceInput(start: PageSnap, end: PageSnap) {
   return { startUrl: start.url, endUrl: end.url, startTitle: start.title, endTitle: end.title, startText: start.bodyText, endText: end.bodyText };
+}
+
+function taskEvidence(useCase: JourneyUseCase) {
+  return {
+    successCriteria: useCase.success_criteria,
+    taskTitle: useCase.title,
+    scenario: useCase.scenario,
+    taskHints: useCase.task_hints,
+  };
 }
 
 function finish(

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   adjustedConfidence,
   alignCompletedNote,
+  cartAdvanced,
   completionSupported,
   isAgentProblem,
   isAgentSideFinding,
@@ -10,6 +11,7 @@ import {
   isTransientLoadingFinding,
   resultsVisible,
   specificResultNote,
+  taskKind,
 } from "../lib/evidence.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection } from "../lib/progress.ts";
 import { findingContradictsScreenshot, isSearchField, pickSuggestion, suggestionRows, type SuggestionCandidate } from "../lib/suggestions.ts";
@@ -66,6 +68,54 @@ test("completion needs a new url, results, or a genuinely different screen", () 
       endText: "Showing 24 results for notebook hardcover paperback fiction ".repeat(8),
     }),
     true,
+  );
+  const bangalore = {
+    ...home,
+    endUrl: "https://www.oyorooms.com/search?location=Bangalore",
+    endTitle: "Hotels in Bangalore Starting @ Rs 712",
+    endText: "1 Room, 1 Guest 299 OYOs in Bangalore, Karnataka, India Rs 712 Rs 682 rating 4.2",
+    taskTitle: "Search domestic hotels using quick city buttons",
+    scenario: "The traveller looks for a hotel in Bangalore.",
+    taskHints: ["find stays in Bangalore"],
+  };
+  assert.equal(taskKind({ title: bangalore.taskTitle, successCriteria: "The page transitions or displays properties relevant to Bangalore." }), "search");
+  assert.equal(resultsVisible("Rs 712 and Rs 682"), true);
+  assert.equal(
+    completionSupported({ ...bangalore, successCriteria: "The page transitions or displays properties relevant to Bangalore." }),
+    true,
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      endUrl: "https://www.example.com/search?q=goa",
+      endTitle: "Stays in Goa",
+      endText: "42 stays in Goa Rs 2100 Rs 1800 rating 4.5",
+      taskTitle: "Plan a weekend away",
+      successCriteria: "The page shows stays for the weekend.",
+    }),
+    true,
+  );
+  assert.equal(taskKind({ title: "Add one book to the cart" }), "cart");
+  assert.equal(cartAdvanced("Cart (0) Shop", "Added to your bag. Cart (1)"), true);
+  assert.equal(cartAdvanced("Cart (1)", "Cart (1)"), false);
+  assert.equal(
+    completionSupported({
+      ...home,
+      taskTitle: "Add one book to the cart",
+      successCriteria: "The bag contains the book.",
+      startText: "Cart (0) The Alchemist Rs 399",
+      endText: "Added to your bag. Cart (1) The Alchemist",
+    }),
+    true,
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      taskTitle: "Add one book to the cart",
+      startText: "Cart (0)",
+      endText: "Cart (0) still empty",
+    }),
+    false,
   );
   const claimed = alignCompletedNote(
     "Hotels in Delhi are displayed with prices and ratings on the search results page",

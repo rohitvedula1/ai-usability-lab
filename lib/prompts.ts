@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.7";
+export const PROMPT_VERSION = "phase0-prompts-v0.8";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -22,8 +22,9 @@ Your job: from the landing page, describe the product and plan the tasks we will
 Personas: return 2 or 3, never more. Each persona is one realistic person in a specific situation, with a name used only as a scenario label. Example of the shape (do not copy it unless the site is actually that product): "Rahul, an Indian citizen in Hyderabad, planning a 2-night trip to Goa, has never used this site, heard about it from a friend, lands from a Google search."
 For each persona include the context, the primary goal, what on the page suggests this audience (evidence), the assumptions, and a confidence of high, medium, or low.
 
-Use cases: 2 to 4 per persona, never more. They are tasks, written the way a researcher writes a task (the goal, not "click the blue button"). Each task must be something a browser can attempt while logged out: land as a first-time visitor, search, filter, choose dates or options, open a listing or product, add to cart. Do not plan tasks whose only path is paying, typing a home address, or creating an account.
-task_hints are short goal phrases ("search for stays in Goa", "set dates for the coming weekend", "open one listing"), not selectors.
+Use cases: 2 to 4 per persona, never more. They are tasks, written the way a researcher writes a task: the goal, not a control. Each task must be something a browser can attempt while logged out: land as a first-time visitor, search, filter, choose dates or options, open a listing or product, add to cart. Do not plan tasks whose only path is paying, typing a home address, or creating an account.
+The title, the scenario, the success criteria, and the hints must describe the outcome, not a UI path. "Find stays in Bangalore" is a task. "Search domestic hotels using quick city buttons" is not: a city name in the header often does not run the search. success_criteria says what the finished screen shows ("stays in Bangalore are listed, with prices"), not which button was pressed.
+task_hints are short goal phrases ("find stays in Goa", "set dates for the coming weekend", "open one listing"), never "click the X button".
 
 Ids: personas p1, p2, p3. Use cases p1u1, p1u2, and so on, and persona_id must match.`;
 

@@ -65,14 +65,52 @@ function textShifted(start: string, end: string): boolean {
 /** Listings, prices, or a result count are on the page. A skeleton screen does not pass. */
 export function resultsVisible(text: string): boolean {
   const sample = text.replace(/\s+/g, " ");
-  const prices = sample.match(/[₹$€£]\s?\d[\d,]*/g) || [];
+  const prices = sample.match(/(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d[\d,]*/gi) || [];
   const counts =
-    /\b\d[\d,]*\s+(?:oyo|hotels?|results?|properties|products?|items?|listings?|books?)\b/i.test(sample) ||
+    /\b\d[\d,]*\s+(?:oyos?|hotels?|results?|properties|products?|items?|listings?|books?|stays)\b/i.test(sample) ||
     /\b(?:showing|we found|found)\s+\d[\d,]*/i.test(sample);
   return prices.length >= 2 || counts;
 }
 
-const LISTING_TASK = /price|rating|result|hotel|listing|product|room|item|book|oyo|search/i;
+export type TaskKind = "search" | "browse" | "details" | "cart" | "other";
+
+/** What the task is trying to achieve, from the title, scenario, and hints, not from one wording of the success line. */
+export function taskKind(parts: { title?: string; scenario?: string; hints?: readonly string[]; successCriteria?: string }): TaskKind {
+  const title = parts.title || "";
+  const blob = `${title} ${parts.scenario || ""} ${(parts.hints || []).join(" ")} ${parts.successCriteria || ""}`;
+  const cart = /\badd(?:ing)?\b[^.]{0,40}\b(?:cart|bag|basket)\b|\badd-to-cart\b|\bin (?:the |your )?(?:cart|bag|basket)\b/i;
+  const details = /\b(open (?:a|one|the) (?:listing|product|hotel|stay)|view (?:the )?(?:details|listing|product)|product page|listing page)\b/i;
+  const search = /\b(search|find|stay|stays|hotels?|oyos?|destination|where to|propert(?:y|ies)|accommodation|results for)\b/i;
+  const browse = /\b(browse|categor(?:y|ies)|filter|shop)\b/i;
+  if (cart.test(title) || (cart.test(blob) && !search.test(title))) return "cart";
+  if (details.test(title) || (details.test(blob) && !search.test(title))) return "details";
+  if (search.test(blob)) return "search";
+  if (browse.test(blob)) return "browse";
+  return "other";
+}
+
+/** The cart grew, or the page says the item was added. */
+export function cartAdvanced(startText: string, endText: string): boolean {
+  const confirm = /\b(added to (?:your )?(?:cart|bag|basket)|item added|moved to (?:your )?(?:cart|bag|basket))\b/i;
+  if (confirm.test(endText) && !confirm.test(startText)) return true;
+  const before = cartCount(startText);
+  const after = cartCount(endText);
+  if (after !== null && after > 0 && (before === null || after > before)) return true;
+  const inCart = /\b\d+\s+items?\s+in\s+(?:your\s+)?(?:cart|bag|basket)\b/i;
+  return inCart.test(endText) && !inCart.test(startText);
+}
+
+function cartCount(text: string): number | null {
+  const patterns = [
+    /\b(?:cart|bag|basket)\s*(?:\(|:)?\s*(\d+)\b/i,
+    /\b(\d+)\s+items?\s+in\s+(?:your\s+)?(?:cart|bag|basket)\b/i,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
 
 export interface CompletionInput {
   startUrl: string;
@@ -82,26 +120,38 @@ export interface CompletionInput {
   startText: string;
   endText: string;
   successCriteria?: string;
+  taskTitle?: string;
+  scenario?: string;
+  taskHints?: readonly string[];
   stillLoading?: boolean;
 }
 
 /**
- * Completed needs the settled page to show the outcome, not only a new URL.
- * A search-style task needs listings, prices, or a result count.
+ * Completed needs the settled page to show the outcome the task was aiming at.
+ * A search is done when listings, prices, or a result count are on the settled page,
+ * whatever words the success line used.
  */
 export function completionSupported(input: CompletionInput): boolean {
   if (input.stillLoading) return false;
+  const kind = taskKind({
+    title: input.taskTitle,
+    scenario: input.scenario,
+    hints: input.taskHints,
+    successCriteria: input.successCriteria,
+  });
   const moved = normalizeAuditUrl(input.startUrl) !== normalizeAuditUrl(input.endUrl);
   const shifted = textShifted(input.startText, input.endText);
-  const endHasResults = resultsVisible(input.endText);
-  const startHasResults = resultsVisible(input.startText.slice(0, 2500));
+  const endHasResults = resultsVisible(`${input.endTitle}\n${input.endText}`);
+  const startHasResults = resultsVisible(`${input.startTitle}\n${input.startText}`.slice(0, 2500));
   const newResults = endHasResults && (!startHasResults || moved || shifted);
-  const criteria = (input.successCriteria || "").trim();
-  if (LISTING_TASK.test(criteria)) return newResults;
+  if (kind === "search" || kind === "browse") return newResults;
+  if (kind === "cart") return cartAdvanced(input.startText, input.endText);
+  if (kind === "details") return (moved || shifted) && (endHasResults || /\b(add to cart|book now|select room|room type)\b/i.test(input.endText));
   if (!moved && !shifted && !newResults) return false;
+  const criteria = (input.successCriteria || "").trim();
   if (criteria) {
     const overlap = criteriaOverlap(criteria, `${input.endTitle}\n${input.endText}`);
-    return overlap >= 2 && input.endText.length > 280;
+    return overlap >= 2 && input.endText.length > 280 && (moved || shifted || newResults);
   }
   return newResults || (moved && shifted && input.endText.length > 800);
 }
