@@ -17,8 +17,9 @@ import {
   type PageSnap,
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
+import { pauseHero } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED, resultPageIssues } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -90,6 +91,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
   const screenshots: Screenshot[] = [];
   const buffers = new Map<string, Buffer>();
   let shotN = 0;
+  let belowFoldCards: { id: string; url: string; cards: string[] } | null = null;
   let previousShot: { id: string; jpeg: Buffer } | null = null;
   let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
@@ -122,13 +124,18 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const opened = await gotoWithRetry(page, target.toString());
     await dismissOverlays(page);
     let snap = await snapshotPage(page);
+    await pauseHero(page);
     const first = await shoot(page);
     await addShot(first, "Landing page, first screen", snap.url, null);
     await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
     await page.waitForTimeout(400);
     snap = await snapshotPage(page);
+    await pauseHero(page);
     const second = await shoot(page);
-    if (second.length) await addShot(second, "Landing page, one screen down", snap.url, null);
+    if (second.length) {
+      const id = await addShot(second, "Landing page, one screen down", snap.url, null);
+      belowFoldCards = { id, url: snap.url, cards: snap.visibleCards };
+    }
     const landingClass = classifyPage(opened.status, snap.title, snap.bodyText);
     const userAgent = safe.userAgent;
     const finalUrl = snap.url.startsWith("http") ? snap.url : target.toString();
@@ -221,6 +228,27 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     });
 
     const measured = measuredFindings(bounded.personas, bounded.useCases, outcomes);
+    if (belowFoldCards) {
+      const persona = bounded.personas[0];
+      const useCase = bounded.useCases[0];
+      for (const issue of resultPageIssues("", belowFoldCards.cards, "", belowFoldCards.url)) {
+        if (!/0\.0/.test(issue.observation) || !useCase) continue;
+        measured.push({
+          title: issue.title,
+          persona_id: useCase.persona_id,
+          use_case_id: useCase.id,
+          screenshot_id: belowFoldCards.id,
+          page_url: belowFoldCards.url,
+          evidence_type: "observed",
+          observation: issue.observation,
+          heuristic: NNG_HEURISTICS[0],
+          why_it_matters: `${persona?.name || "The persona"} can see this on the homepage while trying to ${inSentence(useCase.title)}.`,
+          recommendation: "Hide a rating until the book has reviews, instead of showing 0.0.",
+          severity: issue.severity,
+          confidence: "high",
+        });
+      }
+    }
     let evaluation: EvaluationOutput = { use_case_results: [], strengths: [], findings: [], limitations: [] };
     let evaluationError = "";
     setStep(rec, "evaluating");
@@ -464,7 +492,7 @@ function measuredFindings(
             ? `${personaName} could not use this product page while trying to ${inSentence(useCase.title)}.`
             : issue.title.includes("different-language")
               ? `${personaName} added a different-language edition while trying to ${inSentence(useCase.title)}.`
-              : `${personaName} can see this on the results page while trying to ${inSentence(useCase.title)}.`,
+              : `${personaName} can see this on the ${/homepage/i.test(issue.observation) ? "homepage" : "results page"} while trying to ${inSentence(useCase.title)}.`,
           recommendation: issue.title.includes("did not load")
             ? "Load the book details, and offer another edition when this one fails."
             : issue.title.includes("image")

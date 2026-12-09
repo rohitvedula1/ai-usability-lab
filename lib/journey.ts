@@ -8,11 +8,13 @@ import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from 
 import { TokenBudgetError } from "./config.ts";
 import {
   alignCompletedNote,
+  alignStepNote,
   completionSupported,
   cartAdvanced,
   cartPageReady,
   cartStepUrl,
   isAgentProblem,
+  isHomepage,
   isLoginPrompt,
   newSiteError,
   isUnlistedNavigation,
@@ -40,7 +42,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { addToCartSpinning, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
+import { addToCartSpinning, pauseHero, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -164,6 +166,7 @@ export async function runUseCaseJourney(opts: {
     snap ? `${snap.title}\n${snap.bodyText}\n${snap.productDetails}` : "";
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
+    if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
     loadFailure = "";
     productStuck = false;
     lastSettle = await settlePage(page).catch(() => lastSettle);
@@ -253,16 +256,53 @@ export async function runUseCaseJourney(opts: {
         imagesReady: item.imagesReady ?? false,
         resultIssues: item.resultIssues || [],
       }));
-      placeIssues(view, view.length - 1, resultPageIssues(searchedFor, sources, text));
+      placeIssues(view, view.length - 1, resultPageIssues(searchedFor, sources, text, step.url));
       steps.forEach((item, index) => {
         item.resultIssues = view[index].resultIssues;
       });
     };
     noteResults(
       visiblePageText(snap.bodyText, snap.imageAlts, snap.placeholderCovers),
-      snap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+      snap.visibleCards.length ? snap.visibleCards : snap.elements.filter((item) => item.inView).map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
       lastSettle.imagesReady,
     );
+    const openCart = async (): Promise<boolean> => {
+      if (/\/cart\b/i.test(page.url())) return true;
+      const clicked = await page
+        .evaluate(() => {
+          const nodes = Array.from(document.querySelectorAll("a, button"));
+          const label = (node: Element) => `${node.textContent || ""} ${node.getAttribute("aria-label") || ""}`;
+          const go = nodes.find((node) => /go to cart/i.test(label(node)) && !/checkout/i.test(label(node)));
+          const icon = nodes.find((node) => {
+            if (!(node instanceof HTMLAnchorElement) || /checkout/i.test(node.href)) return false;
+            try {
+              return /\/cart\/?$/.test(new URL(node.href).pathname);
+            } catch {
+              return false;
+            }
+          });
+          const target = (go || icon) as HTMLElement | undefined;
+          if (!target) return false;
+          target.click();
+          return true;
+        })
+        .catch(() => false);
+      if (!clicked) return false;
+      await page.waitForURL((url) => /\/cart\b/i.test(url.pathname), { timeout: 8_000 }).catch(() => {});
+      await settleCart(page).catch(() => {});
+      lastSettle = await settlePage(page).catch(() => lastSettle);
+      const shot = await capture(`${opts.useCase.id} opened the cart`, true);
+      push({
+        action: "click",
+        target: "Go to Cart",
+        note: "Opened the cart.",
+        url: page.url(),
+        screenshotId: shot,
+        problem: null,
+        agentIssue: false,
+      });
+      return /\/cart\b/i.test(page.url());
+    };
     const finishNote = (text: string, title: string, url: string, evidencedNow: boolean, stillLoading: boolean) => {
       const aligned = alignCompletedNote(
         notes,
@@ -348,6 +388,7 @@ export async function runUseCaseJourney(opts: {
           status = terminalStatus(action);
           notes = action.note || action.reason || notes || "The planner ended the task.";
           if (status === "completed") {
+            if (shopTask && !addedForeign && !/\/cart\b/i.test(page.url())) await openCart();
             lastSettle = await settlePage(page).catch(() => lastSettle);
             const now = await snapshotPage(page).catch(() => snap);
             const evidencedNow = completionSupported({
@@ -360,7 +401,7 @@ export async function runUseCaseJourney(opts: {
               const kind = taskKind(taskEvidence(opts.useCase));
               if (kind === "cart" || kind === "details") {
                 stuck = kind === "cart"
-                  ? `Not done. Click Add To Cart for “${searchedFor || "the matching item"}”, then confirm the cart shows it. Do not stop on the product page, and do not press Buy Now or checkout.`
+                  ? `Not done. Open the cart with Go to Cart and stop when that page shows the item. Do not press Buy Now or checkout.`
                   : "Not done. Open one listing and stop only when its price or rooms are visible. Do not stop on the search results.";
                 status = "partial";
                 replan = true;
@@ -407,7 +448,7 @@ export async function runUseCaseJourney(opts: {
         }
         let language: string | null = null;
         if (action.type === "click" && /add to cart/i.test(element?.name || "")) {
-          const edition = foreignEdition(snap.bodyText, searchedFor, { title: snap.productTitle, alts: snap.imageAlts, details: snap.productDetails });
+          const edition = foreignEdition(snap.bodyText, searchedFor, { title: snap.productTitle, alts: snap.imageAlts, details: snap.productDetails, embeddedLanguage: snap.embeddedLanguage });
           if (edition) {
             offPage = `This product is ${editionPhrase(edition)}. Go back and open a different result for “${searchedFor}”.`;
           }
@@ -534,7 +575,7 @@ export async function runUseCaseJourney(opts: {
         rememberLinks(afterSnap.elements);
         noteResults(
           visiblePageText(afterSnap.bodyText, afterSnap.imageAlts, afterSnap.placeholderCovers),
-          afterSnap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+          afterSnap.visibleCards.length ? afterSnap.visibleCards : afterSnap.elements.filter((item) => item.inView).map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
           lastSettle.imagesReady,
         );
         if ((loadFailure && steps[steps.length - 1]?.screenshotId) || productStuck) {
@@ -560,7 +601,9 @@ export async function runUseCaseJourney(opts: {
           title: afterSnap.productTitle,
           alts: afterSnap.imageAlts,
           details: afterSnap.productDetails,
+          embeddedLanguage: afterSnap.embeddedLanguage,
         });
+        if (edition && steps[steps.length - 1]) steps[steps.length - 1].note = alignStepNote(steps[steps.length - 1].note, edition, searchedFor);
         if (edition && /\/(book|product|p)\b/i.test(page.url())) {
           const alreadyInCart = cartAdvanced(startSnap.bodyText, afterSnap.bodyText) || cartPageReady(afterSnap.bodyText, page.url());
           if (alreadyInCart) addedForeign = edition;
@@ -653,6 +696,9 @@ export async function runUseCaseJourney(opts: {
       if (replan) continue;
     }
 
+    if (shopTask && !addedForeign && !/\/cart\b/i.test(page.url()) && cartAdvanced(startSnap.bodyText, (await snapshotPage(page).catch(() => startSnap)).bodyText)) {
+      await openCart();
+    }
     lastSettle = await settlePage(page).catch(() => lastSettle);
     const endSnap = await snapshotPage(page).catch(() => startSnap);
     let evidenced = completionSupported({
@@ -660,7 +706,7 @@ export async function runUseCaseJourney(opts: {
       ...taskEvidence(opts.useCase),
       stillLoading: lastSettle.stillLoading,
     });
-    if (status !== "completed" && taskKind(taskEvidence(opts.useCase)) === "cart" && (cartAdvanced(startSnap.bodyText, `${endSnap.title}\n${endSnap.bodyText}`) || cartPageReady(`${endSnap.title}\n${endSnap.bodyText}`, page.url()))) {
+    if (status !== "completed" && shopTask && cartPageReady(`${endSnap.title}\n${endSnap.bodyText}`, page.url())) {
       status = "completed";
       evidenced = true;
     }

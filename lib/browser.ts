@@ -313,6 +313,10 @@ export interface PageSnap {
   productTitle: string;
   /** The Product Details block, which can sit below the first screen. */
   productDetails: string;
+  /** Language from the page's embedded product JSON, when it names one language. */
+  embeddedLanguage: string;
+  /** Priced cards actually in the viewport. */
+  visibleCards: string[];
 }
 
 export async function snapshotPage(page: Page): Promise<PageSnap> {
@@ -405,6 +409,39 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
       .slice(0, 8);
+    const visibleCards: string[] = [];
+    for (const link of Array.from(document.querySelectorAll("a"))) {
+      if (!visible(link)) continue;
+      const rect = link.getBoundingClientRect();
+      if (rect.top >= window.innerHeight || rect.bottom <= 0 || rect.height < 36) continue;
+      const text = clean(link.innerText);
+      if (text.length < 8 || text.length > 220) continue;
+      if (!/[₹$€£]|\bRs\.?\s?\d/i.test(text)) continue;
+      if (visibleCards.includes(text)) continue;
+      visibleCards.push(text);
+      if (visibleCards.length >= 24) break;
+    }
+    const isbn = (location.pathname.match(/97[89]\d{10}/) || [])[0] || "";
+    const payload = Array.from(document.scripts)
+      .map((script) => script.textContent || "")
+      .join("\n")
+      .replace(/\\"/g, '"');
+    let embeddedLanguage = "";
+    const windows: string[] = [];
+    if (isbn) {
+      let from = 0;
+      while (windows.length < 6) {
+        const at = payload.indexOf(isbn, from);
+        if (at < 0) break;
+        windows.push(payload.slice(Math.max(0, at - 1600), at + 1600));
+        from = at + isbn.length;
+      }
+    }
+    const found = new Set<string>();
+    for (const blob of windows) {
+      for (const match of blob.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) found.add(match[1]);
+    }
+    if (found.size === 1) embeddedLanguage = [...found][0];
     const productTitle = clean(document.querySelector("h1")?.textContent || "");
     let productDetails = "";
     for (const heading of Array.from(document.querySelectorAll("h2, h3, h4, strong"))) {
@@ -432,6 +469,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       imageAlts,
       productTitle,
       productDetails,
+      embeddedLanguage,
+      visibleCards,
       coverImages,
     };
   });

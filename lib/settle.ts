@@ -87,6 +87,32 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
   return { ...data, textLength: data.text.length };
 }
 
+/** Stop a homepage hero that is sliding between banners before the screenshot. */
+export async function pauseHero(page: Page): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < 2_400) {
+    const partial = await page
+      .evaluate(() => {
+        const roots = Array.from(document.querySelectorAll("[class*='carousel' i], [class*='slider' i], [class*='swiper' i], [aria-roledescription='carousel']"));
+        if (!roots.length) return false;
+        return roots.some((root) =>
+          Array.from(root.querySelectorAll("img, a, [class*='slide' i]")).some((el) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 80 && rect.left < -12 && rect.right > 80 && rect.top < window.innerHeight * 0.7;
+          }),
+        );
+      })
+      .catch(() => false);
+    if (!partial) break;
+    await page.waitForTimeout(300);
+  }
+  await page
+    .addStyleTag({
+      content: "[class*='carousel' i], [class*='slider' i], [class*='swiper' i], [aria-roledescription='carousel'] { animation: none !important; transition: none !important; }",
+    })
+    .catch(() => {});
+}
+
 /** The Add To Cart control is still showing its own spinner. */
 export async function addToCartSpinning(page: Page): Promise<boolean> {
   return page

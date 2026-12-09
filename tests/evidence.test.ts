@@ -4,6 +4,7 @@ import {
   adjustedConfidence,
   adjustedCoverSeverity,
   alignCompletedNote,
+  alignStepNote,
   cartAdvanced,
   cartPageReady,
   cartStepUrl,
@@ -15,6 +16,7 @@ import {
   dedupeFindings,
   directProductJump,
   foreignEdition,
+  languageFromEmbedded,
   foreignSubtitle,
   identicalShot,
   isInternalLimitNote,
@@ -132,10 +134,22 @@ test("completion needs a new url, results, or a genuinely different screen", () 
       ...home,
       taskTitle: "Add one book to the cart",
       successCriteria: "The bag contains the book.",
-      startText: "Cart (0) The Alchemist Rs 399",
-      endText: "Added to your bag. Cart (1) The Alchemist",
+      endUrl: "https://www.bookswagon.com/cart",
+      endTitle: "Shopping Cart",
+      startText: "Search for books",
+      endText: "Shopping Cart The Alchemist Rs 399 qty 1 Proceed to Checkout",
     }),
     true,
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      taskTitle: "Add one book to the cart",
+      successCriteria: "The bag contains the book.",
+      endUrl: "https://www.bookswagon.com/book/the-alchemist/1",
+      endText: "Added to your bag. Cart (1) The Alchemist Go to Cart",
+    }),
+    false,
   );
   assert.equal(
     completionSupported({
@@ -436,8 +450,12 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   assert.equal(adjustedCoverSeverity({ title: "Missing book cover images on homepage featured lists", observation: "Featured lists on the homepage have no covers.", severity: 3 }), 1);
   assert.equal(cartAdvanced("Search results", "Added to cart successfully! Go to Cart"), true);
   assert.equal(
-    specificResultNote("Added to cart successfully! Go to Cart 1", "The Count of Monte Cristo", "The Count of Monte Cristo"),
-    "Added The Count of Monte Cristo to the cart. The cart shows 1 item.",
+    specificResultNote("Added to cart successfully! Go to Cart", "Atomic Habits", "Atomic Habits", "product", null, "https://www.bookswagon.com/book/atomic-habits-james-clear/9789390085255"),
+    "Opened the Atomic Habits product page.",
+  );
+  assert.equal(
+    specificResultNote("Added to cart successfully! Go to Cart", "Atomic Habits", "Atomic Habits", "product", null, "https://www.bookswagon.com/book/atomic-habits-james-clear/9789390085255")?.includes("The cart shows"),
+    false,
   );
   assert.equal(newSiteError("Results", "Welcome Back! Please enter your details to continue Phone number Continue with OTP"), null);
   assert.equal(isAgentLimitation("Agent repetition during search interactions."), true);
@@ -488,6 +506,18 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
   );
   assert.equal(directProductJump({ cartTask: true, sawResults: true, url: "https://www.bookswagon.com/book/atomic-habits-james-clear/9781847941831" }), null);
   assert.equal(userStepNote("press", "press").includes("“press”"), false);
+  const embedded = 'publisherName\\":\\"Manjul Publishing House Pvt Ltd\\",\\"iSBN13\\":\\"9789390085255\\",\\"language\\":\\"Hindi\\",\\"binding\\":\\"Paperback\\"';
+  assert.equal(languageFromEmbedded(embedded, "9789390085255"), "Hindi");
+  assert.equal(languageFromEmbedded(embedded, "9780735211292"), null);
+  assert.equal(
+    foreignEdition("Add To Cart ₹339", "Atomic Habits", { embeddedLanguage: "Hindi", title: "Atomic Habits: Chote Badlav, Asadharan Parinaam" }),
+    "Hindi",
+  );
+  assert.equal(alignStepNote("Click on the standard English edition of Atomic Habits by James Clear to view its product details.", "Hindi", "Atomic Habits"), 'Opened the Hindi edition of “Atomic Habits”.');
+  const homeZero = resultPageIssues("", ["Belonging: A Journey of Love Sonia Gandhi 0.0 ₹896", "The End of Everything M. John Harrison 0.0 ₹377"], "", "https://www.bookswagon.com/");
+  assert.match(homeZero.find((issue) => /0\.0/.test(issue.observation))?.observation || "", /Belonging: A Journey of Love/);
+  assert.match(homeZero.find((issue) => /0\.0/.test(issue.observation))?.observation || "", /homepage/);
+  assert.equal(resultPageIssues("", [], "Belonging 0.0 ₹896 The End of Everything 0.0 ₹377", "https://www.bookswagon.com/").some((issue) => /0\.0/.test(issue.observation)), false);
   assert.equal(foreignEdition("James Clear Penguin", "Atomic Habits", { title: "Atomic Habits" }), null);
   const liveCart = "Shopping Cart Atomic Habits By James Clear ₹339 ₹499 You Save 32% 1 Move to Wishlist Subtotal ₹339 Delivery & Charges ₹39 Total Amount ₹378 Proceed to Checkout";
   assert.equal(

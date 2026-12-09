@@ -208,7 +208,7 @@ export function completionSupported(input: CompletionInput): boolean {
   if (kind === "search" || kind === "browse") return newResults;
   if (kind === "cart") {
     const end = `${input.endTitle}\n${input.endText}`;
-    return cartAdvanced(input.startText, end) || cartPageReady(end, input.endUrl);
+    return cartPageReady(end, input.endUrl);
   }
   if (kind === "details") return (moved || shifted) && detailVisible(`${input.endTitle}\n${input.endText}`, input.endUrl);
   if (!moved && !shifted && !newResults) return false;
@@ -415,7 +415,59 @@ function languagesIn(text: string): string[] {
 }
 
 /** Problems on result cards only. A language filter or nav link is not a card. */
-export function resultPageIssues(query: string, cards: readonly string[], pageText = ""): ResultIssue[] {
+export function bookTitleFromCard(card: string): string | null {
+  const cleaned = card
+    .replace(/\d+%\s*off/gi, "")
+    .replace(/(?:[₹$€£]\s?|\bRs\.?\s?)[\d,.]+/gi, "")
+    .replace(/\b\d\.\d\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const cut = cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "";
+  if (cut.length < 3) return null;
+  return cut.slice(0, 70);
+}
+
+export function isHomepage(url: string): boolean {
+  if (!url) return false;
+  try {
+    const path = new URL(url).pathname.replace(/\/+$/, "");
+    return path === "";
+  } catch {
+    return false;
+  }
+}
+
+/** Language from a Next.js payload, matched to this product's ISBN when the page lists more than one book. */
+export function languageFromEmbedded(source: string, isbn = ""): string | null {
+  const text = source.replace(/\\"/g, '"');
+  const windows: string[] = [];
+  if (isbn) {
+    let from = 0;
+    while (windows.length < 6) {
+      const at = text.indexOf(isbn, from);
+      if (at < 0) break;
+      windows.push(text.slice(Math.max(0, at - 1600), at + 1600));
+      from = at + isbn.length;
+    }
+  }
+  const blobs = windows.length ? windows : isbn ? [] : [text];
+  const found = new Set<string>();
+  for (const blob of blobs) {
+    for (const match of blob.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) found.add(match[1].toLowerCase());
+  }
+  if (found.size !== 1) return null;
+  const value = [...found][0];
+  if (value === "english") return null;
+  const known = LANGUAGE_NAMES.find((lang) => lang.toLowerCase() === value);
+  return known || null;
+}
+
+export function alignStepNote(note: string, edition: string | null, query: string): string {
+  if (!edition) return note;
+  return `Opened ${editionPhrase(edition)} of “${query.trim() || "the item"}”.`;
+}
+
+export function resultPageIssues(query: string, cards: readonly string[], pageText = "", url = ""): ResultIssue[] {
   const issues: ResultIssue[] = [];
   const name = query.trim() || "the search";
   const priced = cards.filter((card) => isResultCard(card, query));
@@ -426,10 +478,15 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
       severity: 2,
     });
   }
-  if (priced.some((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card)) || /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText)) {
+  const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
+  const zeroOnPage = /search-books|\/search\b/i.test(url) && /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText);
+  if (zeroCards.length || zeroOnPage) {
+    const names = zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)).slice(0, 3);
+    const home = isHomepage(url);
+    const subject = names.length ? names.join(", ") : home ? "A book card" : `A result card for “${name}”`;
     issues.push({
-      title: "A result shows 0.0",
-      observation: `A result card for “${name}” shows 0.0 next to the price.`,
+      title: "A book card shows 0.0",
+      observation: home ? `${subject} on the homepage shows 0.0 next to the price.` : `${subject} shows 0.0 next to the price.`,
       severity: 2,
     });
   }
@@ -577,9 +634,14 @@ export function foreignSubtitle(_titleLine: string, _query: string): boolean {
 export function foreignEdition(
   text: string,
   query: string,
-  extras?: { title?: string; alts?: readonly string[]; details?: string },
+  extras?: { title?: string; alts?: readonly string[]; details?: string; embeddedLanguage?: string },
 ): string | null {
   if (!/[A-Za-z]{3}/.test(query) || isOtherLanguage(query)) return null;
+  const embedded = (extras?.embeddedLanguage || "").trim();
+  if (embedded && !/^english$/i.test(embedded)) {
+    const known = LANGUAGE_NAMES.find((lang) => lang.toLowerCase() === embedded.toLowerCase());
+    if (known) return known;
+  }
   const details = extras?.details || text.match(/(?:product|book) details[\s\S]{0,1500}/i)?.[0] || "";
   const fields = [...details.matchAll(/\blanguage\b\s*[:\-]?\s*([A-Za-z]+)/gi)];
   for (const field of fields) {
@@ -640,8 +702,8 @@ export function resultCardsFromText(text: string): string[] {
 
 export type PageStop = "results" | "product" | "cart";
 
-export function pageStop(text: string, url: string, startText = ""): PageStop {
-  if (/\b(shopping cart|your cart|cart summary)\b/i.test(text) || cartAdvanced(startText, text)) return "cart";
+export function pageStop(text: string, url: string, _startText = ""): PageStop {
+  if (cartPageReady(text, url) || /\/cart\b/i.test(url)) return "cart";
   if (detailVisible(text, url)) return "product";
   return "results";
 }
@@ -692,7 +754,7 @@ export function specificResultNote(
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
   const listed = count && page !== "cart" ? ` The search listed ${count.n} ${count.noun}.` : "";
-  if (page === "cart" || cartPageReady(sample, endUrl) || /added to cart successfully|\bgo to cart\b/i.test(sample)) {
+  if (cartPageReady(sample, endUrl)) {
     const items = itemQuantity(sample);
     const shown = items !== null ? ` The cart shows ${items} item${items === 1 ? "" : "s"}.` : "";
     return `Added ${place || "the item"} to the cart.${shown}`;
@@ -722,7 +784,7 @@ export function alignCompletedNote(
   goal: TaskKind = "search",
   endUrl = "",
 ): { status: "completed" | "partial"; notes: string } {
-  const cartDone = goal === "cart" && (cartAdvanced("", `${endTitle}\n${endText}`) || cartPageReady(`${endTitle}\n${endText}`, endUrl) || page === "cart" && cartPageReady(endText, endUrl));
+  const cartDone = goal === "cart" && cartPageReady(`${endTitle}\n${endText}`, endUrl);
   if (cartDone && !stillLoading) {
     return { status: "completed", notes: specificResultNote(endText, endTitle, searched, "cart", null, endUrl) || `Added ${placeLabel(searched) || "the item"} to the cart.` };
   }
