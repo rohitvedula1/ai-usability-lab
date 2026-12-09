@@ -35,7 +35,7 @@ export function isAgentProblem(message: string | null | undefined): boolean {
 
 /** A limitation about the test agent. A note that the site repeats a pattern is kept. */
 export function isAgentLimitation(text: string): boolean {
-  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click|journey was stopped|stopped before adding|navigat\w+ back to the homepage)\b/i.test(
+  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click|journey was stopped|stopped before adding|navigat\w+ back to the homepage|search interaction required|form submission nuances|multiple steps due to)\b/i.test(
     text,
   );
 }
@@ -416,12 +416,19 @@ function languagesIn(text: string): string[] {
 
 /** Problems on result cards only. A language filter or nav link is not a card. */
 export function bookTitleFromCard(card: string): string | null {
-  const cleaned = card
+  let cleaned = card
+    .replace(/https?:\/\/\S+/gi, "")
     .replace(/\d+%\s*off/gi, "")
     .replace(/(?:[₹$€£]\s?|\bRs\.?\s?)[\d,.]+/gi, "")
     .replace(/\b\d\.\d\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  const words = cleaned.split(" ");
+  if (words.length >= 5 && /^[A-Z]\.$/.test(words[words.length - 3] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "")) {
+    cleaned = words.slice(0, -3).join(" ");
+  } else if (words.length >= 4 && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "") && !/^(of|the|a|an|and)$/i.test(words[words.length - 3] || "")) {
+    cleaned = words.slice(0, -2).join(" ");
+  }
   const cut = cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "";
   if (cut.length < 3) return null;
   return cut.slice(0, 70);
@@ -437,23 +444,14 @@ export function isHomepage(url: string): boolean {
   }
 }
 
-/** Language from a Next.js payload, matched to this product's ISBN when the page lists more than one book. */
+/** Language from a Next.js payload. Matches the product record that contains this ISBN, not the first few ISBN mentions. */
 export function languageFromEmbedded(source: string, isbn = ""): string | null {
   const text = source.replace(/\\"/g, '"');
-  const windows: string[] = [];
-  if (isbn) {
-    let from = 0;
-    while (windows.length < 6) {
-      const at = text.indexOf(isbn, from);
-      if (at < 0) break;
-      windows.push(text.slice(Math.max(0, at - 1600), at + 1600));
-      from = at + isbn.length;
-    }
-  }
-  const blobs = windows.length ? windows : isbn ? [] : [text];
   const found = new Set<string>();
-  for (const blob of blobs) {
-    for (const match of blob.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) found.add(match[1].toLowerCase());
+  for (const match of text.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) {
+    const around = text.slice(Math.max(0, match.index - 4000), match.index + 400);
+    if (isbn && !around.includes(isbn)) continue;
+    found.add(match[1].toLowerCase());
   }
   if (found.size !== 1) return null;
   const value = [...found][0];
@@ -481,12 +479,13 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
   const zeroOnPage = /search-books|\/search\b/i.test(url) && /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText);
   if (zeroCards.length || zeroOnPage) {
-    const names = zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)).slice(0, 3);
+    const names = zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)).slice(0, 4);
     const home = isHomepage(url);
-    const subject = names.length ? names.join(", ") : home ? "A book card" : `A result card for “${name}”`;
+    const subject = names.length ? joinAnd(names) : home ? "A book card" : `A result card for “${name}”`;
+    const verb = names.length > 1 ? "show" : "shows";
     issues.push({
       title: "A book card shows 0.0",
-      observation: home ? `${subject} on the homepage shows 0.0 next to the price.` : `${subject} shows 0.0 next to the price.`,
+      observation: home ? `${subject} on the homepage ${verb} 0.0 next to the price.` : `${subject} ${verb} 0.0 next to the price.`,
       severity: 2,
     });
   }

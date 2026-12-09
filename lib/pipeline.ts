@@ -17,7 +17,7 @@ import {
   type PageSnap,
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
-import { pauseHero } from "./settle.ts";
+import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
 import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED, resultPageIssues } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
@@ -123,15 +123,18 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const page = await safe.context.newPage();
     const opened = await gotoWithRetry(page, target.toString());
     await dismissOverlays(page);
+    await settlePage(page).catch(() => {});
+    await pauseHero(page);
     let snap = await snapshotPage(page);
-    await pauseHero(page);
-    const first = await shoot(page);
-    await addShot(first, "Landing page, first screen", snap.url, null);
+    if ((await blankCoversInView(page)) === 0) {
+      const first = await shoot(page);
+      await addShot(first, "Landing page, first screen", snap.url, null);
+    }
     await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
-    await page.waitForTimeout(400);
-    snap = await snapshotPage(page);
+    await settlePage(page).catch(() => {});
     await pauseHero(page);
-    const second = await shoot(page);
+    snap = await snapshotPage(page);
+    const second = (await blankCoversInView(page)) === 0 ? await shoot(page) : Buffer.alloc(0);
     if (second.length) {
       const id = await addShot(second, "Landing page, one screen down", snap.url, null);
       belowFoldCards = { id, url: snap.url, cards: snap.visibleCards };

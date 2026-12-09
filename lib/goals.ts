@@ -44,16 +44,25 @@ export function dropDoubleArticle(value: string): string {
 }
 
 function isGenericSubject(value: string): boolean {
-  return /^(a |an )?(matching item|matching product|item|product|book)$/i.test(value.trim());
+  const trimmed = value.trim();
+  if (/^(a |an )?(matching item|matching product|item|product|book)$/i.test(trimmed)) return true;
+  return /\b(author|fiction book|bestsell\w*|specific|novel|category)\b/i.test(trimmed) && !/\b[A-Z][a-z]+\s+[A-Z][a-z]+/.test(trimmed);
+}
+
+/** A description in the task text, such as "specific fiction author", rather than a book title. */
+export function genericPhrase(text: string): string | null {
+  const match = text.match(/\b(?:specific\s+)?(?:fiction\s+)?(?:author|bestselling book|fiction book|novel)\b/i);
+  return match ? match[0] : null;
 }
 
 /** Once the agent types a real query, replace a generic "matching item" subject. */
 export function applyTypedQuery<U extends { title: string; scenario?: string; success_criteria?: string; expected_outcome?: string; task_hints?: string[] }>(useCase: U, typed: string): U {
   const subject = typed.trim();
   const current = goalSubject(useCase);
-  const generic = isGenericSubject(current) || /^trending\b/i.test(current);
+  const phrase = genericPhrase(useCase.title) || current;
+  const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current);
   if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
-  const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
+  const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
   const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
   const scenario = swap(useCase.scenario);
   const homepageClick = /from the homepage|clicks on|on the homepage/i.test(scenario);

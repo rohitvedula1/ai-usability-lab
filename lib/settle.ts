@@ -63,6 +63,7 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
       "[class*='placeholder' i]",
       "[class*='spinner' i]",
       "[class*='skel' i]",
+      "[class*='pulse' i]",
     ].join(",");
     let imagesPending = 0;
     for (const img of Array.from(document.images)) {
@@ -89,28 +90,66 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
 
 /** Stop a homepage hero that is sliding between banners before the screenshot. */
 export async function pauseHero(page: Page): Promise<void> {
-  const started = Date.now();
-  while (Date.now() - started < 2_400) {
-    const partial = await page
-      .evaluate(() => {
-        const roots = Array.from(document.querySelectorAll("[class*='carousel' i], [class*='slider' i], [class*='swiper' i], [aria-roledescription='carousel']"));
-        if (!roots.length) return false;
-        return roots.some((root) =>
-          Array.from(root.querySelectorAll("img, a, [class*='slide' i]")).some((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 80 && rect.left < -12 && rect.right > 80 && rect.top < window.innerHeight * 0.7;
-          }),
-        );
-      })
-      .catch(() => false);
-    if (!partial) break;
-    await page.waitForTimeout(300);
-  }
   await page
-    .addStyleTag({
-      content: "[class*='carousel' i], [class*='slider' i], [class*='swiper' i], [aria-roledescription='carousel'] { animation: none !important; transition: none !important; }",
+    .evaluate(() => {
+      for (const track of Array.from(document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex"))) {
+        const el = track as HTMLElement;
+        el.style.transition = "none";
+        el.style.transform = "translate3d(0px, 0px, 0px)";
+      }
     })
     .catch(() => {});
+  await page.waitForTimeout(150);
+}
+
+/** A suggestion popup that is still grey bars, not real options. */
+export async function skeletonSuggestionOpen(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() => {
+      const input = document.activeElement instanceof HTMLElement ? document.activeElement : document.querySelector("input");
+      if (!input) return false;
+      const box = input.getBoundingClientRect();
+      let bars = 0;
+      for (const el of Array.from(document.querySelectorAll("div, span, li"))) {
+        const rect = el.getBoundingClientRect();
+        const near = rect.top >= box.bottom - 8 && rect.top < box.bottom + 320 && Math.abs(rect.left - box.left) < 480;
+        if (!near || rect.height < 6 || rect.height > 28 || rect.width < 100) continue;
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (text.length < 2) bars += 1;
+      }
+      return bars >= 3;
+    })
+    .catch(() => false);
+}
+
+export async function dismissSkeletonSuggestion(page: Page): Promise<void> {
+  if (!(await skeletonSuggestionOpen(page))) return;
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(200);
+}
+
+/** In-view covers that are still a blank or pulse placeholder. */
+export async function blankCoversInView(page: Page): Promise<number> {
+  return page
+    .evaluate(() => {
+      const shown = (el: Element) => {
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 8 && rect.height > 8;
+      };
+      let count = 0;
+      for (const img of Array.from(document.images)) {
+        const rect = img.getBoundingClientRect();
+        if (rect.width < 40 || rect.height < 40 || rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+        const pulse = img.parentElement?.querySelector("[class*='pulse' i]");
+        if ((pulse && shown(pulse)) || !img.complete || img.naturalWidth === 0) count += 1;
+      }
+      return count;
+    })
+    .catch(() => 0);
 }
 
 /** The Add To Cart control is still showing its own spinner. */

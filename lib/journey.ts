@@ -42,7 +42,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { addToCartSpinning, pauseHero, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
+import { addToCartSpinning, blankCoversInView, dismissSkeletonSuggestion, pauseHero, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -166,7 +166,7 @@ export async function runUseCaseJourney(opts: {
     snap ? `${snap.title}\n${snap.bodyText}\n${snap.productDetails}` : "";
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
-    if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
+    await dismissSkeletonSuggestion(page).catch(() => {});
     loadFailure = "";
     productStuck = false;
     lastSettle = await settlePage(page).catch(() => lastSettle);
@@ -183,6 +183,10 @@ export async function runUseCaseJourney(opts: {
       return null;
     }
     if (decision === "capture-error") loadFailure = productLoadError(pageText(probe)) || "We could not load this book";
+    if (isHomepage(page.url())) {
+      await pauseHero(page).catch(() => {});
+      if ((await blankCoversInView(page).catch(() => 0)) > 0) return null;
+    }
     if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
@@ -245,7 +249,7 @@ export async function runUseCaseJourney(opts: {
       const count = resultCount(text);
       if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
       const step = steps[steps.length - 1];
-      if (!step?.screenshotId || isProductUrl(step.url) || /\/cart\b/i.test(step.url)) return;
+      if (!step?.screenshotId || isProductUrl(step.url) || /\/cart\b/i.test(step.url) || isHomepage(step.url)) return;
       const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
       if (!count && !product && !/no image available/i.test(text) && !/(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(text)) return;
       step.imagesReady = imagesReady;
@@ -490,17 +494,7 @@ export async function runUseCaseJourney(opts: {
             : offPage || language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
-          const plain = userStepNote(action.type, element?.name || action.key || action.targetId || "that control");
-          stuck = `${rejection} ${plain}`;
-          push({
-            action: action.type,
-            target: element?.name || action.key || action.targetId || action.type,
-            note: plain,
-            url: page.url(),
-            screenshotId: null,
-            problem: plain,
-            agentIssue: true,
-          });
+          stuck = `${rejection} Try a different control on the current page.`;
           if (repeatSkips >= SKIP_BUDGET) {
             notes = "Stopped after several skipped actions. Those skips were not counted as task steps. Counted as partial, not as a site failure.";
             status = "partial";
@@ -529,6 +523,11 @@ export async function runUseCaseJourney(opts: {
             ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem))
             : null;
         const agentIssue = isAgentProblem(problem);
+        if (performed.skipped || (agentIssue && !performed.meaningful)) {
+          stuck = performed.skipped || "That control is not on the page anymore. Use a control that is visible now.";
+          replan = true;
+          break;
+        }
         push({
           action: action.type,
           target: performed.label,
@@ -818,11 +817,29 @@ async function perform(
   }
   if (action.type === "press") {
     const before = safe.blockedRequests.length;
-    await page.keyboard.press(action.key || "Enter");
+    const key = action.key || "Enter";
+    if (key.toLowerCase() === "enter") {
+      await dismissSkeletonSuggestion(page);
+      const beforeUrl = page.url();
+      await page.keyboard.press("Enter");
+      await page.waitForURL((url) => url.toString() !== beforeUrl, { timeout: 8_000 }).catch(() => {});
+      if (page.url() === beforeUrl) {
+        await page
+          .evaluate(() => {
+            const field = document.activeElement instanceof HTMLElement ? document.activeElement : document.querySelector("input");
+            const form = field?.closest("form");
+            if (form instanceof HTMLFormElement) form.requestSubmit();
+          })
+          .catch(() => {});
+        await page.waitForURL((url) => url.toString() !== beforeUrl, { timeout: 8_000 }).catch(() => {});
+      }
+    } else {
+      await page.keyboard.press(key);
+    }
     await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
     await humanPause(page);
     const blocked = boundaryFromRequests(safe.blockedRequests.slice(before));
-    return { page: current, label: `Pressed ${action.key || "Enter"}`, note: action.reason || `Pressed ${action.key || "Enter"}.`, problem: null, meaningful: true, status: null, hardStop: blocked, blocked: null, skipped: null };
+    return { page: current, label: `Pressed ${key}`, note: action.reason || `Pressed ${key}.`, problem: null, meaningful: true, status: null, hardStop: blocked, blocked: null, skipped: null };
   }
   if (action.type === "navigate") {
     if (!action.url) {
@@ -964,7 +981,7 @@ export async function settleSuggestions(page: Page, query: string): Promise<{ no
   const index = pickSuggestion(options.map((option) => option.text), query);
   if (index >= 0) {
     const choice = options[index];
-    const clicked = await page.locator(`[data-aul-suggest="${choice.id}"]`).first().click({ timeout: 3_000 }).then(() => true).catch(() => false);
+    const clicked = await page.locator(`[data-aul-suggest="${choice.id}"]`).first().click({ timeout: 8_000 }).then(() => true).catch(() => false);
     if (clicked) {
       await page.waitForTimeout(300);
       return { picked: choice.text, loadingSeen, note: `Waited for suggestions and selected “${choice.text}”.` };

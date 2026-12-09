@@ -414,11 +414,17 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       if (!visible(link)) continue;
       const rect = link.getBoundingClientRect();
       if (rect.top >= window.innerHeight || rect.bottom <= 0 || rect.height < 36) continue;
+      const visibleHeight = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+      if (visibleHeight < rect.height * 0.7) continue;
       const text = clean(link.innerText);
       if (text.length < 8 || text.length > 220) continue;
       if (!/[₹$€£]|\bRs\.?\s?\d/i.test(text)) continue;
-      if (visibleCards.includes(text)) continue;
-      visibleCards.push(text);
+      const heading = link.querySelector("h1, h2, h3");
+      const titleAttr = clean(heading?.getAttribute("title") || "");
+      const alt = clean(link.querySelector("img")?.getAttribute("alt") || "");
+      const card = clean(`${text} ${titleAttr} ${alt} ${link instanceof HTMLAnchorElement ? link.pathname : ""}`);
+      if (visibleCards.includes(card)) continue;
+      visibleCards.push(card);
       if (visibleCards.length >= 24) break;
     }
     const isbn = (location.pathname.match(/97[89]\d{10}/) || [])[0] || "";
@@ -427,19 +433,11 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .join("\n")
       .replace(/\\"/g, '"');
     let embeddedLanguage = "";
-    const windows: string[] = [];
-    if (isbn) {
-      let from = 0;
-      while (windows.length < 6) {
-        const at = payload.indexOf(isbn, from);
-        if (at < 0) break;
-        windows.push(payload.slice(Math.max(0, at - 1600), at + 1600));
-        from = at + isbn.length;
-      }
-    }
     const found = new Set<string>();
-    for (const blob of windows) {
-      for (const match of blob.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) found.add(match[1]);
+    for (const match of payload.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) {
+      const around = payload.slice(Math.max(0, match.index - 4000), match.index + 400);
+      if (isbn && !around.includes(isbn)) continue;
+      found.add(match[1]);
     }
     if (found.size === 1) embeddedLanguage = [...found][0];
     const productTitle = clean(document.querySelector("h1")?.textContent || "");

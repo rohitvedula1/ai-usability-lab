@@ -506,7 +506,9 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
   );
   assert.equal(directProductJump({ cartTask: true, sawResults: true, url: "https://www.bookswagon.com/book/atomic-habits-james-clear/9781847941831" }), null);
   assert.equal(userStepNote("press", "press").includes("“press”"), false);
-  const embedded = 'publisherName\\":\\"Manjul Publishing House Pvt Ltd\\",\\"iSBN13\\":\\"9789390085255\\",\\"language\\":\\"Hindi\\",\\"binding\\":\\"Paperback\\"';
+  const early = Array.from({ length: 12 }, (_, index) => `link ${index} isbn 9789390085255 href`).join(" ");
+  const gap = "x".repeat(3200);
+  const embedded = `${early}${gap}{"iSBN13":"9789390085255","publisherName":"Manjul Publishing House Pvt Ltd","language":"Hindi","binding":"Paperback"}`;
   assert.equal(languageFromEmbedded(embedded, "9789390085255"), "Hindi");
   assert.equal(languageFromEmbedded(embedded, "9780735211292"), null);
   assert.equal(
@@ -515,8 +517,11 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
   );
   assert.equal(alignStepNote("Click on the standard English edition of Atomic Habits by James Clear to view its product details.", "Hindi", "Atomic Habits"), 'Opened the Hindi edition of “Atomic Habits”.');
   const homeZero = resultPageIssues("", ["Belonging: A Journey of Love Sonia Gandhi 0.0 ₹896", "The End of Everything M. John Harrison 0.0 ₹377"], "", "https://www.bookswagon.com/");
-  assert.match(homeZero.find((issue) => /0\.0/.test(issue.observation))?.observation || "", /Belonging: A Journey of Love/);
-  assert.match(homeZero.find((issue) => /0\.0/.test(issue.observation))?.observation || "", /homepage/);
+  const homeObservation = homeZero.find((issue) => /0\.0/.test(issue.observation))?.observation || "";
+  assert.match(homeObservation, /Belonging: A Journey of Love/);
+  assert.match(homeObservation, /The End of Everything/);
+  assert.match(homeObservation, /homepage show 0\.0/);
+  assert.doesNotMatch(homeObservation, /Sonia Gandhi|M\. John Harrison/);
   assert.equal(resultPageIssues("", [], "Belonging 0.0 ₹896 The End of Everything 0.0 ₹377", "https://www.bookswagon.com/").some((issue) => /0\.0/.test(issue.observation)), false);
   assert.equal(foreignEdition("James Clear Penguin", "Atomic Habits", { title: "Atomic Habits" }), null);
   const liveCart = "Shopping Cart Atomic Habits By James Clear ₹339 ₹499 You Save 32% 1 Move to Wishlist Subtotal ₹339 Delivery & Charges ₹39 Total Amount ₹378 Proceed to Checkout";
@@ -534,6 +539,8 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
   assert.equal(isInternalLimitNote("Dropped 1 persona(s) above the limit of 1."), true);
   assert.equal(isInternalLimitNote("Dropped 2 use case(s) whose persona was not kept."), true);
   assert.equal(isInternalLimitNote("The footer repeats the same links on every page."), false);
+  assert.equal(isAgentLimitation("The search interaction required multiple steps due to form submission nuances."), true);
+  assert.equal(isAgentLimitation("The footer repeats the same links on every page."), false);
   const repeated = dedupeFindings([
     { title: "A result has no product image", observation: "No Image Available" },
     { title: "A result has no product image", observation: "No Image Available" },

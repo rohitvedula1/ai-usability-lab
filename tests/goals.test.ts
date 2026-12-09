@@ -119,6 +119,20 @@ test("a trending book is kept as the subject, and a typed query replaces a match
   assert.equal(generic[0].title, "Find and add a matching item to the cart");
   const typed = applyTypedQuery(generic[0], "Atomic Habits");
   assert.equal(typed.title, "Find and add Atomic Habits to the cart");
+  const described = applyTypedQuery(
+    {
+      title: "Find and add specific fiction author to the cart",
+      scenario: "Search for specific fiction author, open a result, and add it to the cart.",
+      success_criteria: "The cart contains specific fiction author.",
+      expected_outcome: "The cart shows specific fiction author.",
+      task_hints: ["search for specific fiction author"],
+    },
+    "Atomic Habits",
+  );
+  assert.equal(described.title, "Find and add Atomic Habits to the cart");
+  assert.match(described.scenario || "", /Search for Atomic Habits/);
+  assert.equal(described.success_criteria, "The cart contains Atomic Habits.");
+  assert.doesNotMatch(`${described.title} ${described.scenario} ${described.expected_outcome}`, /specific fiction author/);
   assert.match(typed.success_criteria || "", /Atomic Habits/);
   assert.match((typed.task_hints || []).join(" "), /search for Atomic Habits/);
 });
