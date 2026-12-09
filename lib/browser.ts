@@ -412,10 +412,22 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       productDetails = clean(heading.parentElement?.innerText || "").slice(0, 1500);
       break;
     }
+    const quantityNotes: string[] = [];
+    for (const input of Array.from(document.querySelectorAll("input"))) {
+      const value = (input.value || "").trim();
+      if (!/^[1-9]\d*$/.test(value)) continue;
+      const around = `${input.getAttribute("aria-label") || ""} ${input.className} ${input.type}`;
+      const inCart = input.closest("[class*='qty' i], [class*='stepper' i], [class*='cart' i]");
+      if (input.type === "number" || /qty|quantity|step|cart/i.test(around) || inCart) quantityNotes.push(`qty ${value}`);
+    }
+    for (const link of Array.from(document.querySelectorAll('a[href*="/cart"]'))) {
+      const badge = clean(link.textContent);
+      if (/^[1-9]\d*$/.test(badge)) quantityNotes.push(`cart badge ${badge}`);
+    }
     return {
       title: document.title,
       headings,
-      bodyText: clean(document.body?.innerText || "").slice(0, 5000),
+      bodyText: clean(`${document.body?.innerText || ""}\n${quantityNotes.join(" ")}`).slice(0, 5000),
       elements,
       imageAlts,
       productTitle,

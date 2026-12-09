@@ -12,8 +12,15 @@ import {
   isTransientLoadingLimitation,
   completionSupported,
   abandonsToHome,
+  dedupeFindings,
   foreignEdition,
+  foreignSubtitle,
+  identicalShot,
+  isInternalLimitNote,
   productFailureNote,
+  userStepNote,
+  withLanguageTokens,
+  wrongEditionNote,
   productLoadError,
   productPagePending,
   productShotDecision,
@@ -436,6 +443,57 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   const stock = ["Out of Stock The Count of Monte Cristo ₹573", "Out of Stock The Count of Monte Cristo ₹482", "Out of Stock The Count of Monte Cristo ₹300", "Out of Stock The Count of Monte Cristo ₹210"];
   assert.ok(resultPageIssues("The Count of Monte Cristo", stock).some((issue) => issue.title.includes("out of stock")));
   assert.ok(resultPageIssues("The Count of Monte Cristo", ["No Image Available The Count of Monte Cristo hardcover Add to Cart ₹699"]).some((issue) => /No Image Available/.test(issue.observation)));
+});
+
+test("the Hindi Atomic Habits edition is caught from the title line and from a cover link", () => {
+  const english = "26% OFFAtomic HabitsJames Clear4.9₹1908₹2579";
+  const hindiText = "32% OFFAtomic HabitsJames Clear4.8₹339₹499";
+  const hindiHref = "https://www.bookswagon.com/book/atomic-habits-james-clear/9789390085255";
+  const tamilHref = "https://www.bookswagon.com/book/atomic-habits-tamil-james-clear/9789388241908";
+  assert.equal(resultClickRejection("Atomic Habits", `${hindiText} Cover of Atomic Habits ${hindiHref}`, [english, hindiText]), null);
+  assert.match(resultClickRejection("Atomic Habits", `Atomic Habits James Clear Cover of Atomic Habits ${tamilHref}`, [english, tamilHref]) || "", /another language/);
+  assert.equal(
+    foreignEdition("By James Clear Publisher Penguin Add To Cart ₹339", "Atomic Habits", {
+      title: "Atomic Habits: Chote Badlav, Asadharan Parinaam",
+      alts: ["Cover of Atomic Habits"],
+    }),
+    "another language",
+  );
+  assert.equal(foreignSubtitle("Atomic Habits: An Easy and Proven Way to Build Good Habits", "Atomic Habits"), false);
+  assert.equal(foreignEdition("James Clear Penguin", "Atomic Habits", { title: "Atomic Habits" }), null);
+  const liveCart = "Shopping Cart Atomic Habits By James Clear ₹339 ₹499 You Save 32% 1 Move to Wishlist Subtotal ₹339 Delivery & Charges ₹39 Total Amount ₹378 Proceed to Checkout";
+  assert.equal(
+    specificResultNote(liveCart, "Shopping Cart", "Atomic Habits", "cart", null, "https://www.bookswagon.com/cart"),
+    "Added Atomic Habits to the cart. The cart shows 1 item.",
+  );
+  assert.equal(
+    specificResultNote("Shopping Cart Atomic Habits ₹339 Proceed to Checkout qty 1", "Shopping Cart", "Atomic Habits", "cart", null, "https://www.bookswagon.com/cart"),
+    "Added Atomic Habits to the cart. The cart shows 1 item.",
+  );
+  assert.equal(wrongEditionNote("Atomic Habits", "another language"), "The cart has a different-language edition of “Atomic Habits”, not the edition in the query's language.");
+  assert.equal(userStepNote("click", hindiText).includes("Do not press Search"), false);
+  assert.match(userStepNote("click", hindiText), /^Skipped click on /);
+  assert.equal(isInternalLimitNote("Dropped 1 persona(s) above the limit of 1."), true);
+  assert.equal(isInternalLimitNote("Dropped 2 use case(s) whose persona was not kept."), true);
+  assert.equal(isInternalLimitNote("The footer repeats the same links on every page."), false);
+  const repeated = dedupeFindings([
+    { title: "A result has no product image", observation: "No Image Available" },
+    { title: "A result has no product image", observation: "No Image Available" },
+  ]);
+  assert.equal(repeated.length, 1);
+  assert.equal(identicalShot(Uint8Array.from([1, 2, 3]), Uint8Array.from([1, 2, 3])), true);
+  assert.equal(identicalShot(Uint8Array.from([1, 2, 3]), Uint8Array.from([1, 2, 4])), false);
+  const named = resultPageIssues("Atomic Habits", [
+    "Atomic Habits James Clear 4.9 ₹1908 https://www.bookswagon.com/book/atomic-habits-james-clear/1",
+    "Atomic Habits James Clear 4.7 ₹2153 https://www.bookswagon.com/book/atomic-habits-tamil-james-clear/2",
+    "Atomic Habits James Clear ₹200 https://www.bookswagon.com/book/atomic-habits-telugutelugu-james-clear/3",
+    "Atomic Habits (Malayalam) James Clear ₹120",
+  ]);
+  const language = named.find((issue) => issue.title.includes("other-language"));
+  assert.ok(language);
+  for (const lang of ["Tamil", "Telugu", "Malayalam"]) assert.match(language.observation, new RegExp(lang));
+  assert.match(language.observation, /Cover pictures can show other scripts/);
+  assert.equal(withLanguageTokens("atomic-habits-telugutelugu-james-clear").includes("Telugu"), true);
 });
 
 test("a Bookswagon cover GIF is the missing image, even when the alt is a normal title", () => {

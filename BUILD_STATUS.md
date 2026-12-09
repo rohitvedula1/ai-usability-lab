@@ -87,6 +87,11 @@ Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where 
 - Landing screenshots wait for in-view images to decode, and a landing shot that is still waiting is not saved.
 - An out-of-stock product page (Out of Stock, Notify Me, product details, or a title plus a price) is loaded content. A hotel URL such as `/16064-hotel` is not treated as a shop skeleton.
 
+## Follow-up fixes (Bookswagon Hindi edition, run ad2dc08341003016)
+
+- The Hindi card's visible title and cover alt are both "Atomic Habits". Devanagari is only in the cover image. Tamil, Telugu, and Malayalam are in the link slug or the title attribute, and those are now part of the click check. The product heading "Atomic Habits: Chote Badlav, Asadharan Parinaam" is another language again, so Add To Cart is blocked and the journey goes back. If that edition is still in the cart, the run is partial and the note says so.
+- Result-card findings stay on the results screenshot. The same finding is not repeated on the product page. Step notes for a skip are a short description; the longer instruction stays with the planner. A book click waits until the product URL is open before the screenshot, so the step URL matches that picture. The cart quantity is read from the stepper, "1 Move to Wishlist", or the cart badge. An Add To Cart button that is still spinning is not the step screenshot. Consecutive identical JPEGs are not saved twice. Cap notes such as "Dropped 1 persona(s)" are left out of the report. Evaluation retries once after a transient network error.
+
 ## Tests run
 
 - `npm test`: 20/20 pass (SSRF, interaction boundary, persona/use-case caps, score rubric `ux-score-v0.2`).

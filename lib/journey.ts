@@ -24,7 +24,11 @@ import {
   resultClickRejection,
   abandonsToHome,
   foreignEdition,
+  isProductUrl,
   productFailureNote,
+  userStepNote,
+  withLanguageTokens,
+  wrongEditionNote,
   productLoadError,
   productShotDecision,
   visiblePageText,
@@ -32,7 +36,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { settleCart, settlePage, type SettleState } from "./settle.ts";
+import { addToCartSpinning, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -223,6 +227,7 @@ export async function runUseCaseJourney(opts: {
     let holdSearch = false;
     let returnedForEdition = false;
     let productFailure = "";
+    let addedForeign: string | null = null;
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
     const languageRejects = new Map<string, number>();
@@ -230,8 +235,9 @@ export async function runUseCaseJourney(opts: {
       const count = resultCount(text);
       if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
       const step = steps[steps.length - 1];
+      if (!step?.screenshotId || isProductUrl(step.url) || /\/cart\b/i.test(step.url)) return;
       const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
-      if (!step?.screenshotId || (!count && !product && !/no image available/i.test(text))) return;
+      if (!count && !product && !/no image available/i.test(text)) return;
       step.imagesReady = imagesReady;
       const sources = product ? [text.slice(0, 1500), ...cards] : cards;
       const view: IssueStep[] = steps.map((item) => ({
@@ -393,13 +399,23 @@ export async function runUseCaseJourney(opts: {
             .locator(`[data-aul-id="${element.id}"]`)
             .evaluate((el) => {
               const text = (el.textContent || "").replace(/\s+/g, " ").trim();
-              const image = el instanceof HTMLImageElement ? el : el.querySelector("img");
+              const link = el.closest("a") || (el instanceof HTMLAnchorElement ? el : null);
+              const image = el instanceof HTMLImageElement ? el : (link || el).querySelector("img");
               const alt = image?.getAttribute("alt") || "";
-              return `${text} ${alt}`.replace(/\s+/g, " ").trim().slice(0, 240);
+              const heading = (link || el).querySelector("h1, h2, h3");
+              const title = heading?.getAttribute("title") || "";
+              const href = link instanceof HTMLAnchorElement ? link.href : "";
+              return `${text} ${alt} ${title} ${href}`.replace(/\s+/g, " ").trim().slice(0, 400);
             })
-            .catch(() => element.name);
+            .catch(() => `${element.name} ${element.href || ""}`);
           const times = languageRejects.get(element.id) || 0;
-          language = resultClickRejection(searchedFor, own || element.name, snap.elements.map((item) => item.name), times);
+          const coverLabel = withLanguageTokens(`${own || element.name} ${element.href || ""}`);
+          language = resultClickRejection(
+            searchedFor,
+            coverLabel,
+            snap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+            times,
+          );
           if (language) languageRejects.set(element.id, times + 1);
         }
         const dead =
@@ -420,7 +436,7 @@ export async function runUseCaseJourney(opts: {
           push({
             action: action.type,
             target: element?.name || action.targetId || action.type,
-            note: stuck,
+            note: userStepNote(action.type, element?.name || action.targetId || action.type),
             url: page.url(),
             screenshotId: null,
             problem: rejection,
@@ -438,14 +454,21 @@ export async function runUseCaseJourney(opts: {
         const beforeFingerprint = fingerprint;
         const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
         page = performed.page;
+        let buttonSpinning = false;
+        if (action.type === "click" && /\badd to cart\b/i.test(performed.label)) {
+          await settleAddToCart(page).catch(() => {});
+          buttonSpinning = await addToCartSpinning(page).catch(() => false);
+        }
         if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label)) {
           await settleCart(page).catch(() => {});
         }
         if (!performed.skipped) actionsDone += 1;
         const problem = performed.problem || performed.skipped;
-        const shot = performed.meaningful || problem || performed.hardStop || performed.blocked
-          ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem))
-          : null;
+        const shot = buttonSpinning
+          ? null
+          : performed.meaningful || problem || performed.hardStop || performed.blocked
+            ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem))
+            : null;
         const agentIssue = isAgentProblem(problem);
         push({
           action: action.type,
@@ -469,7 +492,7 @@ export async function runUseCaseJourney(opts: {
           steps[steps.length - 1].siteError = siteError;
           if (performed.label) deadLabels.add(performed.label.trim().toLowerCase());
           stuck = `The page showed “${siteError}”. Do not press Search and do not click “${performed.label}” again. Type the place into the main search field and choose a suggestion.`;
-        } else if (!agentIssue && !performed.skipped && pageFingerprint(afterSnap) === beforeFingerprint && performed.label) {
+        } else if (!agentIssue && !performed.skipped && page.url() === snap.url && pageFingerprint(afterSnap) === beforeFingerprint && performed.label) {
           deadLabels.add(performed.label.trim().toLowerCase());
           stuck = `“${performed.label}” did not change the page. Do not click it again and do not press Search to continue that attempt. Type into the main search field.`;
         }
@@ -489,7 +512,11 @@ export async function runUseCaseJourney(opts: {
           opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
         rememberLinks(afterSnap.elements);
-        noteResults(visiblePageText(afterSnap.bodyText, afterSnap.imageAlts, afterSnap.placeholderCovers), afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
+        noteResults(
+          visiblePageText(afterSnap.bodyText, afterSnap.imageAlts, afterSnap.placeholderCovers),
+          afterSnap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+          lastSettle.imagesReady,
+        );
         if ((loadFailure && steps[steps.length - 1]?.screenshotId) || productStuck) {
           if (loadFailure && steps[steps.length - 1]?.screenshotId) {
             steps[steps.length - 1].resultIssues = [
@@ -514,12 +541,16 @@ export async function runUseCaseJourney(opts: {
           alts: afterSnap.imageAlts,
           details: afterSnap.productDetails,
         });
-        if (edition && !returnedForEdition && /\/(book|product|p)\b/i.test(page.url())) {
-          returnedForEdition = true;
-          stuck = `This product is the ${edition} edition of “${searchedFor}”. Go back to the results and open a different result.`;
-          await page.goBack({ timeout: 8_000 }).catch(() => {});
-          replan = true;
-          break;
+        if (edition && /\/(book|product|p)\b/i.test(page.url())) {
+          const alreadyInCart = cartAdvanced(startSnap.bodyText, afterSnap.bodyText) || cartPageReady(afterSnap.bodyText, page.url());
+          if (alreadyInCart) addedForeign = edition;
+          else if (!returnedForEdition) {
+            returnedForEdition = true;
+            stuck = `This product is the ${edition} edition of “${searchedFor}”. Go back to the results and open a different result.`;
+            await page.goBack({ timeout: 8_000 }).catch(() => {});
+            replan = true;
+            break;
+          }
         }
         if (performed.suggestion) {
           const sugLabel =
@@ -540,7 +571,11 @@ export async function runUseCaseJourney(opts: {
           });
           notePlaceholders();
           const settled = await snapshotPage(page).catch(() => afterSnap);
-          noteResults(visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers), settled.elements.map((item) => item.name), lastSettle.imagesReady);
+          noteResults(
+            visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers),
+            settled.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+            lastSettle.imagesReady,
+          );
           if (performed.suggestion.picked) {
             const picked = performed.suggestion.picked;
             searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;
@@ -614,6 +649,18 @@ export async function runUseCaseJourney(opts: {
     if (status === "completed") {
       finishNote(endSnap.bodyText, endSnap.title, page.url(), evidenced, lastSettle.stillLoading);
       evidenced = status === "completed";
+    }
+    if (status === "completed" && addedForeign) {
+      status = "partial";
+      evidenced = false;
+      notes = wrongEditionNote(searchedFor, addedForeign);
+      const last = steps[steps.length - 1];
+      if (last) {
+        last.resultIssues = [
+          ...(last.resultIssues || []),
+          { title: "The cart has a different-language edition", observation: notes, severity: 3 },
+        ];
+      }
     }
     if (status !== "completed" && productFailure) notes = productFailure;
     if (!notes) {
@@ -800,6 +847,9 @@ async function perform(
       });
     }
     await current.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
+    if (action.type === "click" && element?.href && /\/(book|product)\b/i.test(element.href)) {
+      await current.waitForURL((url) => /\/(book|product)\b/i.test(url.toString()), { timeout: 8_000 }).catch(() => {});
+    }
     await humanPause(current);
   } catch (error) {
     const blocked = boundaryFromRequests(safe.blockedRequests.slice(before));

@@ -150,10 +150,12 @@ function onResultsGrid(text: string, url: string): boolean {
 }
 
 function itemQuantity(text: string): number | null {
-  const labeled = text.match(/\b(?:qty|quantity)\s*:?\s*([1-9]\d*)\b/i);
+  const labeled = text.match(/\b(?:qty|quantity|cart badge)\s*:?\s*([1-9]\d*)\b/i);
   if (labeled) return Number(labeled[1]);
   const counted = cartCount(text);
   if (counted !== null) return counted;
+  const stepper = text.match(/\b([1-9]\d*)\s+move to wishlist\b/i);
+  if (stepper) return Number(stepper[1]);
   const afterPrice = text.match(/(?:[₹$€£]\s?|\bRs\.?\s?)\d[\d,]*\s+([1-9])\b/);
   return afterPrice ? Number(afterPrice[1]) : null;
 }
@@ -304,16 +306,59 @@ function sameCard(a: string, b: string): boolean {
  * Reject a click only when this card's own title is another language and a different
  * same-language card is on the page. `timesRejected` stops the same card being blocked twice.
  */
+/** Pull a language name out of a slug such as "telugutelugu" or "atomic-habits-tamil-james-clear". */
+export function withLanguageTokens(text: string): string {
+  const compact = text.toLowerCase().replace(/[^a-z]+/g, "");
+  const extra = LANGUAGE_NAMES.filter((lang) => compact.includes(lang.toLowerCase()));
+  return extra.length ? `${text} ${extra.join(" ")}` : text;
+}
+
 export function resultClickRejection(query: string, label: string, candidates: readonly string[] = [], timesRejected = 0): string | null {
   if (timesRejected >= 1) return null;
   const wanted = query.trim();
   if (!/[A-Za-z]{3}/.test(wanted) || isOtherLanguage(wanted)) return null;
-  const own = label.trim();
+  const own = withLanguageTokens(label.trim());
   if (!isOtherLanguage(own)) return null;
   const needle = wanted.toLowerCase();
-  const alternative = candidates.find((name) => name.toLowerCase().includes(needle) && !isOtherLanguage(name) && !sameCard(name, own));
+  const alternative = candidates.find((name) => {
+    const labeled = withLanguageTokens(name);
+    return labeled.toLowerCase().includes(needle) && !isOtherLanguage(labeled) && !sameCard(name, own);
+  });
   if (!alternative) return null;
   return `“${own.slice(0, 80)}” is another language. Open “${alternative}” instead.`;
+}
+
+/** What the report shows for a skipped action. The planner still gets the longer instruction separately. */
+export function userStepNote(action: string, target: string): string {
+  const name = target.trim() || "that control";
+  return `Skipped ${action} on “${name.slice(0, 80)}”.`;
+}
+
+export function wrongEditionNote(query: string, edition: string): string {
+  const which = edition === "another language" ? "a different-language" : `the ${edition}`;
+  return `The cart has ${which} edition of “${query.trim() || "the item"}”, not the edition in the query's language.`;
+}
+
+export function isInternalLimitNote(text: string): boolean {
+  return /^Dropped \d+ persona\(s\) above the limit\b/.test(text) || /^Dropped \d+ use case\(s\)/.test(text);
+}
+
+export function dedupeFindings<T extends { title: string; observation: string }>(findings: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const finding of findings) {
+    const key = `${finding.title}\n${finding.observation}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(finding);
+  }
+  return kept;
+}
+
+export function identicalShot(previous: Uint8Array | null, next: Uint8Array): boolean {
+  if (!previous || previous.length !== next.length || previous.length === 0) return false;
+  for (let i = 0; i < previous.length; i += 1) if (previous[i] !== next[i]) return false;
+  return true;
 }
 
 export interface ResultIssue {
@@ -339,8 +384,9 @@ function isResultCard(name: string, query: string): boolean {
 }
 
 function languagesIn(text: string): string[] {
-  const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(text));
-  const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(text)).map(([, lang]) => lang);
+  const expanded = withLanguageTokens(text);
+  const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(expanded));
+  const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(expanded)).map(([, lang]) => lang);
   return [...new Set([...named, ...scripts])];
 }
 
@@ -377,7 +423,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
       const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0);
       issues.push({
         title: "Results include other-language editions",
-        observation: `Result cards for “${name}” include other-language editions. Page text shows ${langs.join(", ")}; cover pictures can show more.`,
+        observation: `Result cards for “${name}” include other-language editions. Page text shows ${langs.join(", ")}. Cover pictures can show other scripts that are not named here.`,
         severity: matching.length === 0 ? 3 : 2,
       });
     }
@@ -494,10 +540,37 @@ export function abandonsToHome(input: { cartTask: boolean; searched: boolean; ca
   return normalizeAuditUrl(input.destination) === normalizeAuditUrl(input.startUrl);
 }
 
+const ORDINARY_ENGLISH = new Set(
+  "about after again also and any are back best book books both break build change changes clear copy copies during each easy edition every few first for from good great guide hard hardcover have into just large last life like little many more most much new not off old ones only other over paperback people personal power practical proven remarkable result results same simple small some such than that the their them then these they this those through time tiny under very way ways what when where which while with within without world year years your".split(
+    " ",
+  ),
+);
+
+/** The h1 subtitle only. "Chote Badlav, Asadharan Parinaam" is not English. An author after the title is not read. */
+export function foreignSubtitle(titleLine: string, query: string): boolean {
+  const parts = titleLine.split(":");
+  if (parts.length < 2) return false;
+  const queryWords = new Set(
+    query
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .filter((word) => word.length >= 3),
+  );
+  const words = parts
+    .slice(1)
+    .join(":")
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((word) => word.length >= 4 && !queryWords.has(word));
+  if (words.length < 2) return false;
+  const unknown = words.filter((word) => !ORDINARY_ENGLISH.has(word));
+  return unknown.length >= 2 && unknown.length * 2 >= words.length;
+}
+
 /**
- * Another language on a product page. Uses the title line, the Product Details
- * block, and image alt text. A menu that lists several languages is ignored.
- * A Latin subtitle is not treated as another language by itself.
+ * Another language on a product page. Uses the title line, its subtitle, the
+ * Product Details block, and cover alt text. A menu that lists several
+ * languages is ignored. Text after the title, such as the author, is not read.
  */
 export function foreignEdition(
   text: string,
@@ -512,17 +585,19 @@ export function foreignEdition(
     const window = details.slice(Math.max(0, (field.index || 0) - 40), (field.index || 0) + 140);
     const many = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(window));
     if (many.length > 1) continue;
-    if (/^english$/i.test(value)) return null;
+    if (/^english$/i.test(value)) continue;
     if (LANGUAGE_NAMES.some((lang) => lang.toLowerCase() === value.toLowerCase())) {
       return value[0].toUpperCase() + value.slice(1).toLowerCase();
     }
   }
   const titleLine = (extras?.title || "").split(/\n/)[0] || "";
-  const namedOnTitle = LANGUAGE_NAMES.find((lang) => new RegExp(`\\b${lang}\\b`, "i").test(titleLine));
+  const namedOnTitle = LANGUAGE_NAMES.find((lang) => new RegExp(`\\b${lang}\\b`, "i").test(withLanguageTokens(titleLine)));
   if (namedOnTitle) return namedOnTitle;
   const visual = `${titleLine}\n${(extras?.alts || []).join("\n")}`;
   const script = SCRIPT_LANGUAGES.find(([pattern]) => pattern.test(visual));
-  return script ? script[1] : null;
+  if (script) return script[1];
+  if (foreignSubtitle(titleLine, query)) return "another language";
+  return null;
 }
 
 export interface IssueStep {

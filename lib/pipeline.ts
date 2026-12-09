@@ -17,8 +17,8 @@ import {
   type PageSnap,
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
-import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
+import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -90,15 +90,18 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
   const screenshots: Screenshot[] = [];
   const buffers = new Map<string, Buffer>();
   let shotN = 0;
+  let previousShot: { id: string; jpeg: Buffer } | null = null;
   let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
   const addShot = async (jpeg: Buffer, label: string, url: string, loadMs: number | null = null): Promise<string> => {
     if (!jpeg.length) return "";
+    if (previousShot && identicalShot(previousShot.jpeg, jpeg)) return previousShot.id;
     const id = `S${++shotN}`;
     const file = `${id}.jpg`;
     await saveFile(rec.id, file, jpeg);
     screenshots.push({ id, file, url, label, loadMs });
     buffers.set(id, jpeg);
+    previousShot = { id, jpeg };
     return id;
   };
 
@@ -218,8 +221,8 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     let evaluationError = "";
     setStep(rec, "evaluating");
     if (Date.now() < deadline && !budget.exceeded()) {
-      try {
-        const evaluated = await stack.findings.structured({
+      const ask = () =>
+        stack.findings.structured({
           step: "evaluation",
           system: EVALUATION_SYSTEM,
           text: evaluationPrompt(discovered.data.product_summary, bounded.personas, bounded.useCases, outcomes, screenshots, measured),
@@ -229,10 +232,24 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           budget,
           deadline,
         });
+      try {
+        const evaluated = await ask();
         usage.push(evaluated.usage);
         evaluation = evaluated.data;
       } catch (error) {
-        evaluationError = publicError(error);
+        const transient = isTransientModelError(error) || isTransientFetchError(error);
+        if (transient && Date.now() + 2_000 < deadline && !budget.exceeded()) {
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          try {
+            const evaluated = await ask();
+            usage.push(evaluated.usage);
+            evaluation = evaluated.data;
+          } catch (again) {
+            evaluationError = publicError(again);
+          }
+        } else {
+          evaluationError = publicError(error);
+        }
       }
     } else {
       evaluationError = "The findings step did not run because the run reached its time limit or token budget.";
@@ -324,7 +341,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       findings,
       limitations: [
         ...BASE_LIMITATIONS,
-        ...bounded.notes,
+        ...bounded.notes.filter((item) => !isInternalLimitNote(item)),
         ...evaluation.limitations.filter((item) => !isAgentLimitation(item) && !isTransientLoadingLimitation(item)),
         ...(dropped > 0 ? [`${dropped} model finding(s) were dropped because they did not cite a real screenshot or they repeated a measured error.`] : []),
         ...(agentSide.length > 0
@@ -421,7 +438,7 @@ function measuredFindings(
           evidence_type: "observed",
           observation: `After ${step.action} on “${step.target}”, the page was still skeleton placeholders when the wait ended. The screenshot is that unsettled page.`,
           heuristic: NNG_HEURISTICS[0],
-          why_it_matters: `${personaName} could not see listings, prices, or ratings for ${useCase.title || "the task"}.`,
+          why_it_matters: `${personaName} could not see listings, prices, or ratings for ${inSentence(useCase.title)}.` ,
           recommendation: "Render the results, or keep a status message until the listings are actually on screen.",
           severity: 4,
           confidence: "high",
@@ -440,8 +457,10 @@ function measuredFindings(
           observation: issue.observation,
           heuristic: NNG_HEURISTICS[issue.title.includes("language") ? 1 : 5],
           why_it_matters: issue.title.includes("did not load")
-            ? `${personaName} could not use this product page while trying to ${useCase.title || "complete the task"}.`
-            : `${personaName} can see this on the results page while trying to ${useCase.title || "complete the task"}.`,
+            ? `${personaName} could not use this product page while trying to ${inSentence(useCase.title)}.`
+            : issue.title.includes("different-language")
+              ? `${personaName} added a different-language edition while trying to ${inSentence(useCase.title)}.`
+              : `${personaName} can see this on the results page while trying to ${inSentence(useCase.title)}.`,
           recommendation: issue.title.includes("did not load")
             ? "Load the book details, and offer another edition when this one fails."
             : issue.title.includes("image")
@@ -466,8 +485,8 @@ function measuredFindings(
           observation: `After ${step.action} on “${step.target}”, the page showed “${step.siteError}”. That text is in the screenshot.`,
           heuristic: NNG_HEURISTICS[0],
           why_it_matters: asksForList
-            ? `${personaName} hit “${step.siteError}” while trying to ${useCase.title || "complete the task"}. The control they used did not commit the choice the message asks for.`
-            : `${personaName} saw “${step.siteError}” while trying to ${useCase.title || "complete the task"}.`,
+            ? `${personaName} hit “${step.siteError}” while trying to ${inSentence(useCase.title)}. The control they used did not commit the choice the message asks for.`
+            : `${personaName} saw “${step.siteError}” while trying to ${inSentence(useCase.title)}.`,
           recommendation: asksForList
             ? "Make the control that was used apply the choice, or show how to pick from the list before continuing."
             : `Make “${step.siteError}” unnecessary for this task, or show a guest path that continues without it.`,
@@ -477,7 +496,13 @@ function measuredFindings(
       }
     }
   }
-  return findings;
+  return dedupeFindings(findings);
+}
+
+function inSentence(title?: string): string {
+  const trimmed = (title || "").trim();
+  if (!trimmed) return "complete the task";
+  return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
 }
 
 function duplicatesMeasured(finding: EvaluationOutput["findings"][number], measured: EvaluationOutput["findings"]): boolean {

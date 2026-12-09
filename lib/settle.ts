@@ -87,6 +87,38 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
   return { ...data, textLength: data.text.length };
 }
 
+/** The Add To Cart control is still showing its own spinner. */
+export async function addToCartSpinning(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() => {
+      const visible = (el: Element) => {
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        const rect = (el as HTMLElement).getBoundingClientRect();
+        return rect.width > 8 && rect.height > 8;
+      };
+      for (const button of Array.from(document.querySelectorAll("button, [role='button']"))) {
+        const name = `${button.textContent || ""} ${button.getAttribute("aria-label") || ""}`;
+        if (!/add to cart/i.test(name) && button.getAttribute("aria-busy") !== "true") continue;
+        if (!/add to cart/i.test(name)) continue;
+        if (button.getAttribute("aria-busy") === "true") return true;
+        if (Array.from(button.querySelectorAll("[class*='spinner' i], [class*='spin' i]")).some(visible)) return true;
+      }
+      return false;
+    })
+    .catch(() => false);
+}
+
+export async function settleAddToCart(page: Page, maxMs = 6_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    if (!(await addToCartSpinning(page))) return;
+    const remaining = maxMs - (Date.now() - started);
+    if (remaining <= 0) break;
+    await page.waitForTimeout(Math.min(300, remaining));
+  }
+}
+
 /** Wait out a cart drawer spinner so the screenshot shows the item, not the spin. */
 export async function settleCart(page: Page, maxMs = 8_000): Promise<void> {
   const started = Date.now();
