@@ -3,10 +3,33 @@ import { loadLocalEnv } from "./env.ts";
 
 loadLocalEnv();
 
-const url = process.argv[2];
+const url = parseArgs(process.argv.slice(2));
 if (!url) {
-  console.error("Usage: npm run audit -- <url>");
+  console.error("Usage: npm run audit -- <url> [--personas 1] [--use-cases 1]");
   process.exit(1);
+}
+
+function parseArgs(argv: string[]): string {
+  let target = "";
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--personas" || arg === "--use-cases") {
+      const value = Number(argv[++i]);
+      if (!Number.isInteger(value) || value < 1) {
+        console.error(`${arg} needs a positive whole number`);
+        process.exit(1);
+      }
+      const capped = arg === "--personas" ? Math.min(3, value) : Math.min(4, value);
+      process.env[arg === "--personas" ? "MAX_PERSONAS" : "MAX_USE_CASES_PER_PERSONA"] = String(capped);
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      console.error(`Unknown flag ${arg}`);
+      process.exit(1);
+    }
+    if (!target) target = arg;
+  }
+  return target;
 }
 
 const { ensureHydrated, createRun } = await import("../lib/runs.ts");

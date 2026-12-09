@@ -5,6 +5,10 @@ import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
+import { completionSupported, isAgentProblem } from "./evidence.ts";
+import { isTransientModelError } from "./llm.ts";
+import { actionKey, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
+import { sameSite } from "./site.ts";
 import {
   classifyPage,
   dismissOverlays,
@@ -44,6 +48,8 @@ export interface DriverContext {
   maxSteps: number;
   history: { action: string; target: string; result: string; url: string }[];
   page: PageSnap;
+  /** Set when the previous action was repeated without the page changing. */
+  stuck?: string;
 }
 
 export interface JourneyDriver {
@@ -56,9 +62,12 @@ export interface JourneyOutcome {
   notes: string;
   steps: JourneyStep[];
   finalUrl: string;
+  /** False when a "completed" status would not match the page that was left on screen. */
+  evidenced: boolean;
 }
 
 interface PerformResult {
+  page: Page;
   label: string;
   note: string;
   problem: string | null;
@@ -96,8 +105,9 @@ export async function runUseCaseJourney(opts: {
   onScreenshot: (jpeg: Buffer, label: string, url: string) => Promise<string>;
 }): Promise<JourneyOutcome> {
   const safe = await newSafeContext(opts.browser, opts.pinnedHost);
-  const page = await safe.context.newPage();
-  page.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
+  let page = await safe.context.newPage();
+  const watchDialogs = (target: Page) => target.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
+  watchDialogs(page);
   const steps: JourneyStep[] = [];
   let shots = 0;
   let status: TaskStatus = "partial";
@@ -139,11 +149,17 @@ export async function runUseCaseJourney(opts: {
     }
     if (klass.kind === "http_error" && (klass.status === 404 || klass.status === 410 || klass.status >= 500)) {
       steps[0].problem = klass.reason;
-      return finish(opts.useCase.id, "failed", `The landing page returned ${klass.reason}.`, steps, page.url());
+      return finish(opts.useCase.id, "failed", `The landing page returned ${klass.reason}.`, steps, page.url(), false);
     }
 
+    const startSnap = snap;
+    const tried: TriedAction[] = [];
+    let stuck = "";
+    let repeatSkips = 0;
+    let transientTries = 0;
     const maxCalls = opts.maxReplans + 1;
-    for (let call = 0; call < maxCalls && actionsDone < opts.maxSteps && Date.now() < opts.deadline; call++) {
+    let call = 0;
+    while (call < maxCalls && actionsDone < opts.maxSteps && Date.now() < opts.deadline) {
       snap = await snapshotPage(page);
       let batch: ActionBatch;
       try {
@@ -155,21 +171,32 @@ export async function runUseCaseJourney(opts: {
           history: steps.slice(-8).map((step) => ({
             action: step.action,
             target: step.target,
-            result: step.problem || step.note,
+            result: step.agentIssue ? `Agent limitation, not a site defect: ${step.problem || step.note}` : step.problem || step.note,
             url: step.url,
           })),
           page: snap,
+          stuck,
         });
+        transientTries = 0;
       } catch (error) {
         if (error instanceof TokenBudgetError) {
           notes = error.message;
           status = "partial";
           break;
         }
-        notes = `The journey planner stopped: ${safeMessage(error)}`;
+        if (isTransientModelError(error) && transientTries < 2 && Date.now() + 8_000 < opts.deadline) {
+          transientTries += 1;
+          stuck = `The model was busy (${safeMessage(error)}). This attempt will be retried. Do not treat that as a problem with the website.`;
+          await new Promise((resolve) => setTimeout(resolve, 4_000 * transientTries));
+          continue;
+        }
+        notes = isTransientModelError(error)
+          ? `The model stayed unavailable after retries (${safeMessage(error)}). The task stopped here and was not marked failed.`
+          : `The journey planner stopped: ${safeMessage(error)}`;
         status = "partial";
         break;
       }
+      call += 1;
 
       const actions = (batch.actions ?? []).slice(0, 3);
       if (actions.length === 0) {
@@ -189,15 +216,48 @@ export async function runUseCaseJourney(opts: {
         if (action.type === "done" || action.type === "stop") {
           status = terminalStatus(action);
           notes = action.note || action.reason || notes || "The planner ended the task.";
+          const now = await snapshotPage(page).catch(() => snap);
+          if (status === "completed" && !completionSupported(evidenceInput(startSnap, now))) {
+            status = "partial";
+            notes = `${notes} Not marked completed: the page was still the starting screen, with no new address or results.`.trim();
+          }
           stopLoop = true;
           break;
         }
+        const element = action.targetId ? snap.elements.find((item) => item.id === action.targetId) : undefined;
+        const key = actionKey({ type: action.type, targetId: action.targetId, text: action.text, label: element?.name });
+        const fingerprint = pageFingerprint(snap);
+        const rejection = action.type === "scroll" || action.type === "wait" ? null : repeatRejection(tried, key, fingerprint);
+        if (rejection) {
+          repeatSkips += 1;
+          stuck = `${rejection} Skipped ${action.type} on “${element?.name || action.targetId || "that control"}”.`;
+          push({
+            action: action.type,
+            target: element?.name || action.targetId || action.type,
+            note: stuck,
+            url: page.url(),
+            screenshotId: null,
+            problem: rejection,
+            agentIssue: true,
+          });
+          if (repeatSkips >= 3) {
+            notes = "Stopped after the same actions kept leaving the page unchanged. Counted as partial, not as a site failure.";
+            status = "partial";
+            stopLoop = true;
+          } else {
+            replan = true;
+          }
+          break;
+        }
+        const beforeFingerprint = fingerprint;
         const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
+        page = performed.page;
         actionsDone += 1;
         const problem = performed.problem || performed.skipped;
         const shot = performed.meaningful || problem || performed.hardStop || performed.blocked
           ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem))
           : null;
+        const agentIssue = isAgentProblem(problem);
         push({
           action: action.type,
           target: performed.label,
@@ -205,7 +265,13 @@ export async function runUseCaseJourney(opts: {
           url: page.url(),
           screenshotId: shot,
           problem,
+          agentIssue,
         });
+        const afterSnap = await snapshotPage(page).catch(() => snap);
+        if (!agentIssue && !performed.skipped) {
+          tried.push({ key, before: beforeFingerprint, after: pageFingerprint(afterSnap) });
+          if (beforeFingerprint !== pageFingerprint(afterSnap)) stuck = "";
+        }
         if (performed.hardStop) {
           status = "stopped_at_boundary";
           notes = performed.hardStop.reason;
@@ -218,12 +284,12 @@ export async function runUseCaseJourney(opts: {
           stopLoop = true;
           break;
         }
-        const afterSnap = await snapshotPage(page);
         const after = classifyPage(performed.status, afterSnap.title, afterSnap.bodyText);
         if (after.kind === "blocked") {
           status = "blocked";
           notes = after.reason;
           steps[steps.length - 1].problem = after.reason;
+          steps[steps.length - 1].agentIssue = false;
           stopLoop = true;
           break;
         }
@@ -231,6 +297,7 @@ export async function runUseCaseJourney(opts: {
           status = "failed";
           notes = `Stopped because ${page.url()} returned ${after.reason}.`;
           steps[steps.length - 1].problem = after.reason;
+          steps[steps.length - 1].agentIssue = false;
           stopLoop = true;
           break;
         }
@@ -251,20 +318,37 @@ export async function runUseCaseJourney(opts: {
       if (replan) continue;
     }
 
+    const endSnap = await snapshotPage(page).catch(() => startSnap);
+    const evidenced = completionSupported(evidenceInput(startSnap, endSnap));
+    if (status === "completed" && !evidenced) {
+      status = "partial";
+      notes = `${notes} Not marked completed: the page was still the starting screen, with no new address or results.`.trim();
+    }
     if (!notes) {
       notes = actionsDone >= opts.maxSteps
         ? "Stopped at the step cap before the task was clearly finished. Counted as partial, not as a failure."
         : "The journey ended before the expected outcome was confirmed.";
       status = "partial";
     }
-    return finish(opts.useCase.id, status, notes, steps, page.url());
+    return finish(opts.useCase.id, status, notes, steps, page.url(), evidenced);
   } finally {
     await safe.context.close().catch(() => {});
   }
 }
 
-function finish(useCaseId: string, status: TaskStatus, notes: string, steps: JourneyStep[], finalUrl: string): JourneyOutcome {
-  return { useCaseId, status, notes, steps, finalUrl };
+function evidenceInput(start: PageSnap, end: PageSnap) {
+  return { startUrl: start.url, endUrl: end.url, startTitle: start.title, endTitle: end.title, startText: start.bodyText, endText: end.bodyText };
+}
+
+function finish(
+  useCaseId: string,
+  status: TaskStatus,
+  notes: string,
+  steps: JourneyStep[],
+  finalUrl: string,
+  evidenced = false,
+): JourneyOutcome {
+  return { useCaseId, status, notes, steps, finalUrl, evidenced };
 }
 
 async function perform(
@@ -275,6 +359,7 @@ async function perform(
   account: TestAccount | null,
   pinnedHost: string,
 ): Promise<PerformResult> {
+  let current = page;
   const element = action.targetId ? snap.elements.find((item) => item.id === action.targetId) : undefined;
   const formContext = element
     ? inferFormContext({ name: element.name, inputType: element.type, role: element.role, formText: element.formText })
@@ -298,23 +383,23 @@ async function perform(
   });
 
   if (verdict.decision === "stop") {
-    return { label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: true, status: null, hardStop: verdict, blocked: null, skipped: null };
+    return { page: current, label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: true, status: null, hardStop: verdict, blocked: null, skipped: null };
   }
   if (verdict.decision === "block") {
-    return { label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: true, status: null, hardStop: null, blocked: verdict.reason, skipped: null };
+    return { page: current, label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: true, status: null, hardStop: null, blocked: verdict.reason, skipped: null };
   }
   if (verdict.decision === "skip") {
-    return { label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: verdict.reason };
+    return { page: current, label: element?.name || action.type, note: verdict.reason, problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: verdict.reason };
   }
 
   if (action.type === "scroll") {
     await page.mouse.wheel(0, 720);
     await humanPause(page);
-    return { label: "Scrolled the page", note: action.reason || "Scrolled to see more of the page.", problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
+    return { page: current, label: "Scrolled the page", note: action.reason || "Scrolled to see more of the page.", problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
   }
   if (action.type === "wait") {
     await page.waitForTimeout(800);
-    return { label: "Waited", note: action.reason || "Waited for the page.", problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
+    return { page: current, label: "Waited", note: action.reason || "Waited for the page.", problem: null, meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
   }
   if (action.type === "press") {
     const before = safe.blockedRequests.length;
@@ -322,17 +407,18 @@ async function perform(
     await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
     await humanPause(page);
     const blocked = boundaryFromRequests(safe.blockedRequests.slice(before));
-    return { label: `Pressed ${action.key || "Enter"}`, note: action.reason || `Pressed ${action.key || "Enter"}.`, problem: null, meaningful: true, status: null, hardStop: blocked, blocked: null, skipped: null };
+    return { page: current, label: `Pressed ${action.key || "Enter"}`, note: action.reason || `Pressed ${action.key || "Enter"}.`, problem: null, meaningful: true, status: null, hardStop: blocked, blocked: null, skipped: null };
   }
   if (action.type === "navigate") {
     if (!action.url) {
-      return { label: "Navigate", note: "No URL was provided.", problem: "The planner did not give a URL.", meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
+      return { page: current, label: "Navigate", note: "No URL was provided.", problem: "The planner did not give a URL.", meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
     }
     const before = safe.blockedRequests.length;
     const opened = await gotoWithRetry(page, action.url, 2);
     await humanPause(page);
     const blocked = boundaryFromRequests(safe.blockedRequests.slice(before));
     return {
+      page: current,
       label: action.url,
       note: action.reason || `Opened ${action.url}.`,
       problem: opened.error,
@@ -346,6 +432,7 @@ async function perform(
 
   if (!element || !/^e\d+$/.test(element.id)) {
     return {
+      page: current,
       label: action.targetId || action.type,
       note: action.reason || "Could not find that control.",
       problem: "That control is not in the current page snapshot.",
@@ -359,7 +446,7 @@ async function perform(
 
   const locator = page.locator(`[data-aul-id="${element.id}"]`).first();
   if ((await locator.count().catch(() => 0)) === 0) {
-    return { label: element.name || element.id, note: action.reason || "", problem: "That control was no longer on the page.", meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
+    return { page: current, label: element.name || element.id, note: action.reason || "", problem: "That control was no longer on the page.", meaningful: false, status: null, hardStop: null, blocked: null, skipped: null };
   }
   await locator.scrollIntoViewIfNeeded().catch(() => {});
   if (process.env.BROWSER_PACING !== "0") {
@@ -380,7 +467,21 @@ async function perform(
   page.on("response", onResponse);
   try {
     if (action.type === "click") {
-      await locator.click({ timeout: 8_000 });
+      await locator.evaluate((el) => {
+        if (el instanceof HTMLAnchorElement && el.target && el.target !== "_self") el.target = "_self";
+      }).catch(() => {});
+      const known = new Set(page.context().pages());
+      try {
+        await locator.click({ timeout: 8_000 });
+      } catch (error) {
+        const adopted = await adoptPopup(page, known, pinnedHost);
+        if (!adopted) throw error;
+        current = adopted;
+      }
+      if (current === page) {
+        const adopted = await adoptPopup(page, known, pinnedHost);
+        if (adopted) current = adopted;
+      }
     } else if (action.type === "type") {
       await locator.click({ timeout: 5_000 });
       await typeInto(page, locator, typedValue);
@@ -390,14 +491,14 @@ async function perform(
         await locator.selectOption(choice);
       });
     }
-    await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
-    await humanPause(page);
+    await current.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
+    await humanPause(current);
   } catch (error) {
     const blocked = boundaryFromRequests(safe.blockedRequests.slice(before));
     if (blocked) {
-      return { label: element.name || element.id, note: blocked.reason, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null };
+      return { page: current, label: element.name || element.id, note: blocked.reason, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null };
     }
-    return { label: element.name || element.id, note: action.reason || "", problem: safeMessage(error), meaningful: true, status, hardStop: null, blocked: null, skipped: null };
+    return { page: current, label: element.name || element.id, note: action.reason || "", problem: safeMessage(error), meaningful: true, status, hardStop: null, blocked: null, skipped: null };
   } finally {
     page.off("response", onResponse);
   }
@@ -406,7 +507,23 @@ async function perform(
   const note = action.type === "type"
     ? describeTypedValue({ name: element.name, inputType: element.type, text: action.text || "", usedTestAccount: substitution !== null })
     : action.reason || `${action.type} ${element.name || element.id}`;
-  return { label: element.name || element.id, note, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null };
+  return { page: current, label: element.name || element.id, note, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null };
+}
+
+async function adoptPopup(page: Page, known: Set<Page>, pinnedHost: string): Promise<Page | null> {
+  const popup = page.context().pages().filter((candidate) => !known.has(candidate)).at(-1);
+  if (!popup) return null;
+  await popup.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
+  if (popup.url() === "about:blank") {
+    await popup.waitForURL((url) => url.toString() !== "about:blank", { timeout: 4_000 }).catch(() => {});
+  }
+  if (sameSite(popup.url(), pinnedHost) && popup.url().startsWith("http")) {
+    popup.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
+    await dismissOverlays(popup).catch(() => {});
+    return popup;
+  }
+  await popup.close().catch(() => {});
+  return null;
 }
 
 async function typeInto(page: Page, locator: ReturnType<Page["locator"]>, text: string) {

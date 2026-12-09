@@ -26,10 +26,11 @@ Show it to someone else for a few minutes with a tunnel:
 npx --yes cloudflared tunnel --url http://localhost:3000
 ```
 
-Run a full audit from the terminal. The report is written under `.data/runs/<id>/` and is still there after a restart.
+Run a full audit from the terminal. The report is written under `.data/runs/<id>/` and the UI loads it from disk on request, at `/runs/<id>` (the older `/?run=<id>` link still works).
 
 ```bash
 npm run audit -- https://www.example.com
+npm run audit -- https://www.example.com --personas 1 --use-cases 1
 ```
 
 `npm run run-cli` is the same command.
@@ -68,7 +69,10 @@ Page text is wrapped in `<untrusted_page_content>` and the prompts tell the mode
 | `CHROMIUM_PATH` | Playwright's Chromium | Use an existing Chrome binary |
 | `CHROMIUM_NO_SANDBOX` | off | Set to `1` in containers that cannot use the sandbox. The Docker image sets `DOCKER=1`, which does the same |
 | `MAX_CONCURRENT_RUNS` | `3` | How many audits the server will run at once |
-| `MAX_STEPS_PER_USE_CASE` | `8` | Actions per task |
+| `MAX_PERSONAS` | `3` | Cap for one run. Cannot exceed 3. `--personas` on the CLI sets it |
+| `MAX_USE_CASES_PER_PERSONA` | `4` | Cap per persona. Cannot exceed 4. `--use-cases` on the CLI sets it |
+| `SSRF_ALLOW_BENCHMARK_IPS` | off | Set to `1` only when a trusted proxy resolves public sites to `198.18.0.0/15` |
+| `MAX_STEPS_PER_USE_CASE` | `12` | Actions per task |
 | `USE_CASE_CONCURRENCY` | `2` | Tasks in parallel. Use `1` on a small host |
 | `MAX_RUN_MS` | `270000` | Wall clock cap, about 4.5 minutes |
 | `MAX_RUN_TOKENS` | `400000` | Stop spending once a run crosses this |

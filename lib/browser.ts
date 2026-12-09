@@ -182,39 +182,93 @@ export async function gotoWithRetry(page: Page, url: string, attempts = 3): Prom
 const COOKIE_SELECTORS = [
   "#onetrust-accept-btn-handler",
   "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
+  "#CybotCookiebotDialogBodyButtonAccept",
   "#truste-consent-button",
   ".cc-allow",
   ".cc-dismiss",
+  "[data-testid*='cookie' i] button",
+  "[aria-label*='cookie' i] button",
 ];
+
+/** Click an accept/agree control that sits in a cookie, consent, or fixed banner, including open shadow roots. */
+function dismissInDocument(): string {
+  const accept = /accept all|allow all|accept cookies|agree and continue|i agree|^agree$|^got it$|^accept$|consent/i;
+  const cookieish = /cookie|consent|gdpr|privacy|onetrust|cookiebot/i;
+  const collect = (root: ParentNode, into: Element[]) => {
+    const nodes = root.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']");
+    for (const node of nodes) {
+      into.push(node);
+      const shadow = (node as HTMLElement).shadowRoot;
+      if (shadow) collect(shadow, into);
+    }
+    const hosts = root.querySelectorAll("*");
+    for (const host of hosts) {
+      const shadow = (host as HTMLElement).shadowRoot;
+      if (shadow) collect(shadow, into);
+    }
+  };
+  const buttons: Element[] = [];
+  collect(document, buttons);
+  const seen = new Set<Element>();
+  for (const el of buttons) {
+    if (seen.has(el)) continue;
+    seen.add(el);
+    const text = ((el.textContent || el.getAttribute("aria-label") || (el as HTMLInputElement).value || "") as string).replace(/\s+/g, " ").trim();
+    if (!accept.test(text)) continue;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) continue;
+    const rect = (el as HTMLElement).getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) continue;
+    let node: Element | null = el;
+    let inBanner = false;
+    let fixed = style.position === "fixed" || style.position === "sticky";
+    while (node) {
+      const idClass = `${node.id} ${node.getAttribute("class") || ""} ${node.getAttribute("aria-label") || ""}`;
+      if (cookieish.test(idClass) || node.getAttribute("role") === "dialog") inBanner = true;
+      const position = getComputedStyle(node).position;
+      if (position === "fixed" || position === "sticky") fixed = true;
+      node = node.parentElement;
+    }
+    const lowOnPage = rect.top > window.innerHeight * 0.45;
+    if (!inBanner && !fixed && !lowOnPage) continue;
+    if (!inBanner && !cookieish.test(document.body?.innerText?.slice(0, 1200) || "")) continue;
+    (el as HTMLElement).click();
+    return text.slice(0, 80);
+  }
+  return "";
+}
 
 export async function dismissOverlays(page: Page): Promise<string[]> {
   const notes: string[] = [];
-  const clickIfVisible = async (locator: ReturnType<Page["locator"]>, label: string) => {
-    if (await locator.isVisible({ timeout: 250 }).catch(() => false)) {
-      await locator.click({ timeout: 2000 }).catch(() => {});
-      notes.push(label);
-      return true;
+  const clickSelector = async (selector: string) => {
+    const locator = page.locator(selector).first();
+    if (await locator.isVisible({ timeout: 200 }).catch(() => false)) {
+      await locator.click({ timeout: 1500 }).catch(() => {});
+      notes.push("Dismissed a cookie banner");
     }
-    return false;
   };
-  for (const selector of COOKIE_SELECTORS) {
-    await clickIfVisible(page.locator(selector).first(), "Dismissed a cookie banner");
-  }
-  const banner = page.locator('[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [id*="onetrust" i]').first();
-  const bannerVisible = await banner.isVisible({ timeout: 250 }).catch(() => false);
-  if (bannerVisible) {
-    const accept = page.getByRole("button", { name: /accept all|allow all|accept cookies|agree and continue|i agree/i }).first();
-    await clickIfVisible(accept, "Dismissed a cookie banner");
-  }
-  const dialogs = page.getByRole("dialog");
-  const count = Math.min(await dialogs.count().catch(() => 0), 2);
-  for (let i = 0; i < count; i++) {
-    const dialog = dialogs.nth(i);
-    const text = (await dialog.innerText({ timeout: 500 }).catch(() => "")).slice(0, 400);
-    if (/captcha|card number|payment/i.test(text)) continue;
-    if (!/cookie|consent|newsletter|subscribe|updates|privacy/i.test(text)) continue;
-    const close = dialog.getByRole("button", { name: /^(close|dismiss|no thanks|not now|maybe later)$/i }).first();
-    await clickIfVisible(close, "Closed an overlay");
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) await page.waitForTimeout(700);
+    for (const selector of COOKIE_SELECTORS) await clickSelector(selector);
+    const frames = page.frames();
+    for (const frame of frames) {
+      const label = await frame.evaluate(dismissInDocument).catch(() => "");
+      if (label) notes.push(`Dismissed “${label}”`);
+    }
+    const dialogs = page.getByRole("dialog");
+    const count = Math.min(await dialogs.count().catch(() => 0), 3);
+    for (let i = 0; i < count; i++) {
+      const dialog = dialogs.nth(i);
+      const text = (await dialog.innerText({ timeout: 400 }).catch(() => "")).slice(0, 500);
+      if (/captcha|card number|payment/i.test(text)) continue;
+      if (!/cookie|consent|newsletter|subscribe|privacy|we use/i.test(text)) continue;
+      const button = dialog.getByRole("button", { name: /accept all|allow all|accept|agree|got it|close|dismiss|no thanks|not now/i }).first();
+      if (await button.isVisible({ timeout: 200 }).catch(() => false)) {
+        await button.click({ timeout: 1500 }).catch(() => {});
+        notes.push("Dismissed a consent dialog");
+      }
+    }
+    if (notes.length) break;
   }
   return notes;
 }

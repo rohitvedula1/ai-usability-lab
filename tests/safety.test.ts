@@ -8,6 +8,21 @@ test("blocks loopback, private, link-local and metadata IPs", () => {
   }
 });
 
+test("benchmark range stays blocked unless the trusted-proxy flag is set", () => {
+  const previous = process.env.SSRF_ALLOW_BENCHMARK_IPS;
+  try {
+    delete process.env.SSRF_ALLOW_BENCHMARK_IPS;
+    assert.equal(isBlockedIp("198.18.0.1"), true);
+    assert.equal(isBlockedIp("198.19.1.1"), true);
+    process.env.SSRF_ALLOW_BENCHMARK_IPS = "1";
+    assert.equal(isBlockedIp("198.18.0.1"), false);
+    assert.equal(isBlockedIp("10.1.2.3"), true);
+  } finally {
+    if (previous === undefined) delete process.env.SSRF_ALLOW_BENCHMARK_IPS;
+    else process.env.SSRF_ALLOW_BENCHMARK_IPS = previous;
+  }
+});
+
 test("allows public IPs", () => {
   for (const ip of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "93.184.216.34", "2606:4700:4700::1111"]) {
     assert.equal(isBlockedIp(ip), false, ip);

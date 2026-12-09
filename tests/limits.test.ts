@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { enforcePersonaUseCaseLimits, PERSONA_MAX, USE_CASES_PER_PERSONA_MAX } from "../lib/limits.ts";
+import { enforcePersonaUseCaseLimits, PERSONA_MAX, USE_CASES_PER_PERSONA_MAX, personaCap, useCaseCap } from "../lib/limits.ts";
+
+delete process.env.MAX_PERSONAS;
+delete process.env.MAX_USE_CASES_PER_PERSONA;
 
 function persona(id: string) {
   return { id, label: id };
@@ -31,6 +34,28 @@ test("caps personas at 3 and use cases at 4 each, and does not invent missing on
   assert.ok(result.droppedUseCases >= 2);
   assert.match(result.notes.join(" "), /p3 has 0 use case/);
   assert.equal(personas.length, 5, "input personas are not mutated");
+});
+
+test("MAX_PERSONAS and MAX_USE_CASES_PER_PERSONA lower the cap and cannot raise it", () => {
+  process.env.MAX_PERSONAS = "1";
+  process.env.MAX_USE_CASES_PER_PERSONA = "1";
+  try {
+    assert.equal(personaCap(), 1);
+    assert.equal(useCaseCap(), 1);
+    const result = enforcePersonaUseCaseLimits(
+      [persona("p1"), persona("p2")],
+      [useCase("a", "p1"), useCase("b", "p1"), useCase("c", "p2")],
+    );
+    assert.deepEqual(result.personas.map((p) => p.id), ["p1"]);
+    assert.equal(result.useCases.length, 1);
+    assert.match(result.notes.join(" "), /limit of 1/);
+  } finally {
+    delete process.env.MAX_PERSONAS;
+    delete process.env.MAX_USE_CASES_PER_PERSONA;
+  }
+  process.env.MAX_PERSONAS = "9";
+  assert.equal(personaCap(), 3);
+  delete process.env.MAX_PERSONAS;
 });
 
 test("a single persona is kept as-is instead of being padded to the minimum", () => {

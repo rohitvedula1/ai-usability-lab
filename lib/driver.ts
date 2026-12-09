@@ -7,11 +7,14 @@ import { ActionBatch, type ActionBatch as ActionBatchType } from "./schemas.ts";
 import type { DriverContext, JourneyDriver } from "./journey.ts";
 
 export class LlmJourneyDriver implements JourneyDriver {
-  constructor(
-    private provider: LLMProvider,
-    private budget: TokenBudget,
-    private usage: CallUsage[],
-  ) {}
+  private provider: LLMProvider;
+  private budget: TokenBudget;
+  private usage: CallUsage[];
+  constructor(provider: LLMProvider, budget: TokenBudget, usage: CallUsage[]) {
+    this.provider = provider;
+    this.budget = budget;
+    this.usage = usage;
+  }
 
   async next(ctx: DriverContext): Promise<ActionBatchType> {
     const controls = ctx.page.elements
@@ -34,13 +37,16 @@ export class LlmJourneyDriver implements JourneyDriver {
       `The task is done when: ${ctx.useCase.success_criteria}`,
       `Hints (goals, not selectors): ${ctx.useCase.task_hints.join("; ") || "(none)"}`,
       `Actions taken so far: ${ctx.stepCount} of ${ctx.maxSteps}.`,
+      ctx.stuck ? `Do not repeat yourself. ${ctx.stuck}` : "",
       `Recent steps:\n${history || "(none)"}`,
       untrusted(
         "current page",
         [`URL: ${ctx.page.url}`, `Title: ${ctx.page.title}`, `Headings:\n${ctx.page.headings.join("\n") || "(none)"}`, `Controls:\n${controls || "(none)"}`, `Visible text:\n${ctx.page.bodyText.slice(0, 2500)}`].join("\n"),
       ),
       "Return JSON with an actions array. Use targetId values from the control list.",
-    ].join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     const result = await this.provider.structured({
       step: `journey:${ctx.useCase.id}:${ctx.stepCount}`,

@@ -149,6 +149,8 @@ export interface JourneyStep {
   url: string;
   screenshotId: string | null;
   problem: string | null;
+  /** True when the problem is our browser or planner, not a defect in the site. */
+  agentIssue?: boolean;
 }
 
 export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {

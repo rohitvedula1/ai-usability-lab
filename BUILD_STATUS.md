@@ -2,6 +2,21 @@
 
 **Current phase:** Phase 0 usability report, with tasks executed in the browser.
 
+## Follow-up fixes (after the first Gemini runs)
+
+- Gemini calls send the Zod schema as `responseJsonSchema`, and drop it if the API rejects that field.
+- `npm run audit` no longer uses TypeScript parameter properties, so Node's strip-types mode can load it.
+- Repeated actions that leave the page unchanged are skipped and the planner is told to try something else. The default step budget is 12.
+- `target=_blank` links are opened in the same tab, and a same-site popup is adopted if one still appears.
+- Timeouts, stale elements, and other agent errors are not published as site findings.
+- A task is not marked completed unless the URL, title, or results text actually changed.
+- Cookie dismissal also walks shadow roots and fixed banners, and waits briefly for a late banner.
+- A 429/503 slows later calls and is retried; if the model stays down, the task note says so instead of ending on the first failure.
+- `GET /api/runs/:id` re-reads the report file, so a CLI run shows up without a server restart.
+- Reports open at `/runs/<id>`. `/?run=<id>` still works.
+- `--personas` and `--use-cases` (or `MAX_PERSONAS` / `MAX_USE_CASES_PER_PERSONA`) lower the caps for a test run. They cannot exceed 3 and 4.
+- `SSRF_ALLOW_BENCHMARK_IPS=1` allows `198.18.0.0/15` for a trusted proxy. The range stays blocked by default.
+
 Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where the other spec files still describe static page views, two personas, or Claude as the only model, this file and the Phase 0 section of `claude_md_master_build_brief.md` are the ones to follow.
 
 ## Completed

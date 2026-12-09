@@ -14,19 +14,39 @@ export interface LimitResult<P, U> {
   droppedUseCases: number;
 }
 
+function capped(name: string, fallback: number, hardMax: number): number {
+  const n = Number(process.env[name]);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(hardMax, Math.max(1, Math.round(n)));
+}
+
+/** Phase 0 maximum, or a lower cap from MAX_PERSONAS (never above 3). */
+export function personaCap(): number {
+  return capped("MAX_PERSONAS", PERSONA_MAX, PERSONA_MAX);
+}
+
+/** Phase 0 maximum, or a lower cap from MAX_USE_CASES_PER_PERSONA (never above 4). */
+export function useCaseCap(): number {
+  return capped("MAX_USE_CASES_PER_PERSONA", USE_CASES_PER_PERSONA_MAX, USE_CASES_PER_PERSONA_MAX);
+}
+
 export function enforcePersonaUseCaseLimits<P extends { id: string }, U extends { id: string; persona_id: string }>(
   personas: readonly P[],
   useCases: readonly U[],
 ): LimitResult<P, U> {
   const notes: string[] = [];
-  const keptPersonas = personas.slice(0, PERSONA_MAX);
+  const maxPersonas = personaCap();
+  const maxUseCases = useCaseCap();
+  const minPersonas = Math.min(PERSONA_MIN, maxPersonas);
+  const minUseCases = Math.min(USE_CASES_PER_PERSONA_MIN, maxUseCases);
+  const keptPersonas = personas.slice(0, maxPersonas);
   const droppedPersonas = Math.max(0, personas.length - keptPersonas.length);
   if (droppedPersonas > 0) {
-    notes.push(`Dropped ${droppedPersonas} persona(s) above the limit of ${PERSONA_MAX}.`);
+    notes.push(`Dropped ${droppedPersonas} persona(s) above the limit of ${maxPersonas}.`);
   }
-  if (keptPersonas.length < PERSONA_MIN) {
+  if (keptPersonas.length < minPersonas) {
     notes.push(
-      `Only ${keptPersonas.length} persona(s) were identified (target ${PERSONA_MIN}–${PERSONA_MAX}). None were invented to fill the gap.`,
+      `Only ${keptPersonas.length} persona(s) were identified (target ${minPersonas}–${maxPersonas}). None were invented to fill the gap.`,
     );
   }
 
@@ -40,7 +60,7 @@ export function enforcePersonaUseCaseLimits<P extends { id: string }, U extends 
       continue;
     }
     const list = perPersona.get(useCase.persona_id) ?? [];
-    if (list.length >= USE_CASES_PER_PERSONA_MAX) {
+    if (list.length >= maxUseCases) {
       droppedUseCases += 1;
       continue;
     }
@@ -49,16 +69,14 @@ export function enforcePersonaUseCaseLimits<P extends { id: string }, U extends 
   }
   if (orphans > 0) notes.push(`Dropped ${orphans} use case(s) whose persona was not kept.`);
   if (droppedUseCases > 0) {
-    notes.push(`Dropped ${droppedUseCases} use case(s) above ${USE_CASES_PER_PERSONA_MAX} per persona.`);
+    notes.push(`Dropped ${droppedUseCases} use case(s) above ${maxUseCases} per persona.`);
   }
 
   const keptUseCases: U[] = [];
   for (const persona of keptPersonas) {
     const list = perPersona.get(persona.id) ?? [];
-    if (list.length < USE_CASES_PER_PERSONA_MIN) {
-      notes.push(
-        `Persona ${persona.id} has ${list.length} use case(s) (target ${USE_CASES_PER_PERSONA_MIN}–${USE_CASES_PER_PERSONA_MAX}).`,
-      );
+    if (list.length < minUseCases) {
+      notes.push(`Persona ${persona.id} has ${list.length} use case(s) (target ${minUseCases}–${maxUseCases}).`);
     }
     keptUseCases.push(...list);
   }

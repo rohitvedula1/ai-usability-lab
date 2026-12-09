@@ -5,8 +5,8 @@ function intEnv(name: string, fallback: number, min: number, max: number): numbe
 }
 
 export const limits = {
-  maxStepsPerUseCase: () => intEnv("MAX_STEPS_PER_USE_CASE", 8, 3, 12),
-  maxReplans: () => intEnv("MAX_JOURNEY_REPLANS", 3, 0, 6),
+  maxStepsPerUseCase: () => intEnv("MAX_STEPS_PER_USE_CASE", 12, 3, 18),
+  maxReplans: () => intEnv("MAX_JOURNEY_REPLANS", 5, 0, 8),
   concurrency: () => intEnv("USE_CASE_CONCURRENCY", 2, 1, 4),
   maxRunMs: () => intEnv("MAX_RUN_MS", 270_000, 30_000, 600_000),
   maxRunTokens: () => intEnv("MAX_RUN_TOKENS", 400_000, 20_000, 2_000_000),
@@ -17,7 +17,10 @@ export const limits = {
 export class TokenBudget {
   inTokens = 0;
   outTokens = 0;
-  constructor(public max: number) {}
+  max: number;
+  constructor(max: number) {
+    this.max = max;
+  }
   add(input: number, output: number) {
     this.inTokens += input;
     this.outTokens += output;

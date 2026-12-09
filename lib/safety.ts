@@ -32,8 +32,15 @@ const BLOCKED_V4 = [
   "240.0.0.0/4", // reserved + broadcast
 ];
 
+function blockedV4(): readonly string[] {
+  // Some trusted proxies (and a few corporate VPNs) answer every lookup with
+  // 198.18.0.0/15, the benchmarking range. Leave it blocked unless that env is set.
+  if (process.env.SSRF_ALLOW_BENCHMARK_IPS === "1") return BLOCKED_V4.filter((cidr) => cidr !== "198.18.0.0/15");
+  return BLOCKED_V4;
+}
+
 export function isBlockedIp(ip: string): boolean {
-  if (net.isIPv4(ip)) return BLOCKED_V4.some((c) => inCidr4(ip, c));
+  if (net.isIPv4(ip)) return blockedV4().some((c) => inCidr4(ip, c));
   if (net.isIPv6(ip)) {
     const v = ip.toLowerCase();
     if (v === "::" || v === "::1") return true;

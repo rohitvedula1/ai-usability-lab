@@ -18,6 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
+import { isAgentSideFinding } from "./evidence.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
 import { flushRun, saveFile, setStep, setStepDetail } from "./runs.ts";
@@ -175,6 +176,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           notes: "The time limit was reached before this use case started.",
           steps: [],
           finalUrl,
+          evidenced: false,
         };
         return skipped;
       }
@@ -201,6 +203,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           notes: `The journey failed before it could finish: ${publicError(error)}`,
           steps: [],
           finalUrl,
+          evidenced: false,
         };
       }
     });
@@ -230,25 +233,34 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     }
 
     const shotIds = new Set(screenshots.map((shot) => shot.id));
-    const modelFindings = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
+    const cited = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
+    const agentSide = cited.filter((finding) => isAgentSideFinding(finding));
+    const modelFindings = cited.filter((finding) => !isAgentSideFinding(finding));
     const findings = [...measured, ...modelFindings]
       .map((finding) => ({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }))
       .sort((a, b) => b.severity - a.severity)
       .slice(0, 12)
       .map((finding, index) => ({ ...finding, id: `F${index + 1}` }));
-    const dropped = evaluation.findings.length - modelFindings.length;
+    const dropped = evaluation.findings.length - cited.length;
 
     const suggested = new Map(evaluation.use_case_results.map((result) => [result.use_case_id, result]));
     const useCases: ReportUseCase[] = bounded.useCases.map((useCase) => {
       const outcome = outcomes.find((item) => item.useCaseId === useCase.id);
       const journeyStatus = outcome?.status ?? "not_attempted";
       const model = suggested.get(useCase.id);
-      const status = mergeStatus(journeyStatus, model?.status);
+      const status = mergeStatus(journeyStatus, model?.status, outcome?.evidenced ?? false);
       const related = findings.filter((finding) => finding.use_case_id === useCase.id);
       return {
         ...useCase,
         status,
-        statusNotes: status === journeyStatus ? outcome?.notes || model?.notes || "" : `${outcome?.notes || ""} ${model?.notes || ""}`.trim(),
+        statusNotes: [
+          status === journeyStatus ? outcome?.notes || model?.notes || "" : `${outcome?.notes || ""} ${model?.notes || ""}`.trim(),
+          (journeyStatus === "completed" || model?.status === "completed") && status !== "completed"
+            ? "Not marked completed: the screen did not show a new address or results."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
         visitedUrl: outcome?.finalUrl ?? null,
         worstSeverity: worstSeverity(status, related.map((finding) => finding.severity)),
         steps: outcome?.steps ?? [],
@@ -288,6 +300,9 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         ...bounded.notes,
         ...evaluation.limitations,
         ...(dropped > 0 ? [`${dropped} model finding(s) were dropped because they did not cite a real screenshot or they repeated a measured error.`] : []),
+        ...(agentSide.length > 0
+          ? [`${agentSide.length} model finding(s) were dropped because they described the test agent (a timeout, a repeated click, or a harness error) rather than the site.`]
+          : []),
         ...(evaluationError ? [`The findings pass did not complete: ${evaluationError}`] : []),
       ],
       screenshots,
@@ -309,10 +324,11 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
   }
 }
 
-function mergeStatus(journey: TaskStatus, model: TaskStatus | undefined): TaskStatus {
+function mergeStatus(journey: TaskStatus, model: TaskStatus | undefined, evidenced: boolean): TaskStatus {
   if (journey === "blocked" || journey === "stopped_at_boundary" || journey === "failed" || journey === "not_attempted") return journey;
-  if (model === "completed" || model === "partial" || model === "failed") return model;
-  return journey;
+  const chosen = model === "completed" || model === "partial" || model === "failed" ? model : journey;
+  if (chosen === "completed" && !evidenced) return "partial";
+  return chosen;
 }
 
 function worstSeverity(status: TaskStatus, severities: number[]): number | null {
@@ -377,7 +393,8 @@ function evaluationPrompt(
         target: step.target,
         url: step.url,
         note: step.note,
-        problem: step.problem,
+        problem: step.agentIssue ? null : step.problem,
+        agent_limitation: step.agentIssue ? step.problem || step.note : null,
         screenshot_id: step.screenshotId,
       })),
     };
@@ -388,7 +405,7 @@ function evaluationPrompt(
     untrusted("executed journeys", JSON.stringify(journeys, null, 2)),
     `Screenshots you can cite: ${screenshots.map((shot) => `${shot.id} = ${shot.label} (${shot.url})`).join("; ") || "(none)"}`,
     measured.length ? `Measured defects already recorded, do not repeat them:\n${measured.map((item) => `${item.screenshot_id} ${item.title} ${item.page_url}`).join("\n")}` : "No measured HTTP errors.",
-    "Statuses blocked, stopped_at_boundary, failed, and not_attempted are locked. Judge completed vs partial vs failed only for the rest.",
+    "Statuses blocked, stopped_at_boundary, failed, and not_attempted are locked. Do not mark a task completed unless a step URL changed or the screen shows results. Agent limitations are not findings.",
   ].join("\n\n");
 }
 

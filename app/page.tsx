@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { SEVERITY_SCALE, type Report, type RunRecord, type Step } from "@/lib/schemas.ts";
 
 const STEPS: { step: Step; label: string }[] = [
@@ -24,18 +25,23 @@ function shotUrl(runId: string, file: string) {
   return `/api/runs/${runId}/shots/${file}`;
 }
 
-export default function Home() {
+export default function Home({ initialRunId }: { initialRunId?: string }) {
+  const router = useRouter();
   const [url, setUrl] = useState("");
-  const [runId, setRunId] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(initialRunId ?? null);
   const [rec, setRec] = useState<RunRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const reportHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    if (initialRunId) {
+      setRunId(initialRunId);
+      return;
+    }
     const id = new URLSearchParams(window.location.search).get("run");
     if (id) setRunId(id);
-  }, []);
+  }, [initialRunId]);
 
   useEffect(() => {
     if (!runId) return;
@@ -75,7 +81,7 @@ export default function Home() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Something went wrong.");
       setRunId(data.id);
-      window.history.replaceState(null, "", `?run=${data.id}`);
+      router.push(`/runs/${data.id}`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -435,7 +441,8 @@ function UseCaseList({
                     <strong>
                       {step.action}: {step.target}
                     </strong>
-                    {step.problem && <span className="error-inline"> {step.problem}</span>}
+                    {step.problem && !step.agentIssue && <span className="error-inline"> {step.problem}</span>}
+                    {step.agentIssue && <span className="muted"> Test limitation: {step.problem}</span>}
                     <div className="muted">{step.note}</div>
                     {s && (
                       <a href={shotUrl(runId, s.file)} target="_blank" rel="noreferrer">

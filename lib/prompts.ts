@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.2";
+export const PROMPT_VERSION = "phase0-prompts-v0.3";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -42,7 +42,8 @@ Hard stops, which you must not attempt:
 - Creating an account. If the only way forward is sign-up, phone, or OTP, action "stop" with status "stopped_at_boundary".
 - Captcha or a bot wall: action "stop" with status "blocked".
 
-When the expected outcome is visible, action "done" with status "completed". If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
+When the expected outcome is visible on a new screen (the address changed, or a results list is on screen), action "done" with status "completed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
+If a message says an action already ran and the page did not change, do not repeat it. Type into the field, pick a suggestion, or open a different control. A shortcut that does not fill the field is a reason to use the field, not to click the shortcut again.
 Do not invent a targetId. If the control you need is not listed, scroll once and stop the batch so you can look again.`;
 
 export const EVALUATION_SYSTEM = `${SHARED}
@@ -60,7 +61,9 @@ Rules:
 - Every finding cites a screenshot id that was provided and the page URL. If you cannot point at a screenshot, do not report it.
 - Observation, then the Nielsen heuristic, then why it matters for this persona and task, then a specific recommendation.
 - Specific to this site. No generic advice.
-- 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota.
+- Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings. Do not describe "search loop" or "the agent clicked twice" as a usability problem.
+- When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
+- 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable.
 - 2 to 5 strengths.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.
 - Do not repeat a measured HTTP 404/500 finding already listed in the prompt.`;

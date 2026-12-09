@@ -4,6 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { z } from "zod";
 import { TokenBudget, TokenBudgetError } from "./config.ts";
+import { geminiResponseSchema } from "./json-schema.ts";
 
 export interface ImageInput {
   id: string;
@@ -106,7 +107,16 @@ function ensureBudget(call: { budget?: TokenBudget; step: string }) {
 
 export class PaceLimiter {
   private next = 0;
-  constructor(private gapMs: number) {}
+  private gapMs: number;
+  private readonly baseMs: number;
+  constructor(gapMs: number) {
+    this.gapMs = gapMs;
+    this.baseMs = gapMs;
+  }
+  /** After a 429 or 503, space later calls further apart for this run. */
+  slowDown() {
+    this.gapMs = Math.min(20_000, Math.max(this.gapMs, this.baseMs, 1_000) * 2);
+  }
   async wait() {
     if (this.gapMs <= 0) return;
     const now = Date.now();
@@ -117,15 +127,27 @@ export class PaceLimiter {
   }
 }
 
+export class TransientModelError extends Error {}
+
+export function isTransientModelError(error: unknown): boolean {
+  if (error instanceof TransientModelError) return true;
+  const message = (error as Error)?.message || "";
+  return /Gemini HTTP (429|500|503)|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|rate limit/i.test(message);
+}
+
 type ThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM";
 
 export class GeminiProvider implements LLMProvider {
-  constructor(
-    public model: string,
-    private thinking: ThinkingLevel,
-    private limiter: PaceLimiter,
-    private apiKey = process.env.GEMINI_API_KEY || "",
-  ) {}
+  model: string;
+  private thinking: ThinkingLevel;
+  private limiter: PaceLimiter;
+  private apiKey: string;
+  constructor(model: string, thinking: ThinkingLevel, limiter: PaceLimiter, apiKey = process.env.GEMINI_API_KEY || "") {
+    this.model = model;
+    this.thinking = thinking;
+    this.limiter = limiter;
+    this.apiKey = apiKey;
+  }
 
   async structured<T extends z.ZodType>(call: StructuredCall<T>) {
     ensureBudget(call);
@@ -167,6 +189,8 @@ export class GeminiProvider implements LLMProvider {
       maxOutputTokens: call.maxTokens ?? 4096,
       responseMimeType: "application/json",
     };
+    const responseSchema = geminiResponseSchema(call.schema);
+    if (responseSchema) generationConfig.responseJsonSchema = responseSchema;
     if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: this.thinking };
 
     const body: Record<string, unknown> = {
@@ -175,7 +199,7 @@ export class GeminiProvider implements LLMProvider {
       generationConfig,
     };
 
-    const json = await this.post(body, withThinking);
+    const json = await this.post(body, withThinking, Boolean(responseSchema));
     const candidate = json.candidates?.[0];
     const finish = candidate?.finishReason;
     if (json.promptFeedback?.blockReason || finish === "SAFETY") {
@@ -196,11 +220,11 @@ export class GeminiProvider implements LLMProvider {
     };
   }
 
-  private async post(body: Record<string, unknown>, allowThinkingRetry: boolean): Promise<GeminiResponse> {
+  private async post(body: Record<string, unknown>, allowThinkingRetry: boolean, allowSchemaRetry: boolean): Promise<GeminiResponse> {
     if (!this.apiKey) throw new Error("Set GEMINI_API_KEY. Gemini is the default model provider.");
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
     let last = "Gemini request failed.";
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       await this.limiter.wait();
       const response = await fetch(url, {
         method: "POST",
@@ -209,15 +233,29 @@ export class GeminiProvider implements LLMProvider {
       });
       if (response.status === 429 || response.status === 503 || response.status === 500) {
         last = `Gemini HTTP ${response.status}`;
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs(attempt, response.headers.get("retry-after"))));
+        await response.arrayBuffer().catch(() => undefined);
+        this.limiter.slowDown();
+        const wait = retryDelayMs(attempt, response.headers.get("retry-after")) + Math.floor(Math.random() * 500);
+        await new Promise((resolve) => setTimeout(resolve, wait));
         continue;
       }
-      if (response.status === 400 && allowThinkingRetry && body.generationConfig && typeof body.generationConfig === "object") {
+      if (response.status === 400 && body.generationConfig && typeof body.generationConfig === "object") {
+        const raw = await response.text();
         const config = { ...(body.generationConfig as Record<string, unknown>) };
-        delete config.thinkingConfig;
-        body = { ...body, generationConfig: config };
-        allowThinkingRetry = false;
-        continue;
+        const schemaRejected = allowSchemaRetry && /schema|responseJsonSchema|response_json_schema|unknown field/i.test(raw);
+        if (schemaRejected && "responseJsonSchema" in config) {
+          delete config.responseJsonSchema;
+          body = { ...body, generationConfig: config };
+          allowSchemaRetry = false;
+          continue;
+        }
+        if (allowThinkingRetry && /thinking/i.test(raw) && "thinkingConfig" in config) {
+          delete config.thinkingConfig;
+          body = { ...body, generationConfig: config };
+          allowThinkingRetry = false;
+          continue;
+        }
+        throw new Error(`Gemini HTTP 400: ${raw.replace(this.apiKey, "[redacted]").slice(0, 280)}`);
       }
       const raw = await response.text();
       if (!response.ok) {
@@ -225,7 +263,7 @@ export class GeminiProvider implements LLMProvider {
       }
       return JSON.parse(raw) as GeminiResponse;
     }
-    throw new Error(`${last} Gave up after retries so the free-tier limit is respected.`);
+    throw new TransientModelError(`${last} Gave up after retries. The model was busy or rate-limited; the task can be tried again.`);
   }
 }
 
@@ -239,8 +277,11 @@ interface GeminiResponse {
 }
 
 export class ClaudeProvider implements LLMProvider {
+  model: string;
   private client = new Anthropic();
-  constructor(public model = process.env.CLAUDE_MODEL || "claude-sonnet-5-5") {}
+  constructor(model?: string) {
+    this.model = model || process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
+  }
 
   async structured<T extends z.ZodType>(call: StructuredCall<T>) {
     ensureBudget(call);

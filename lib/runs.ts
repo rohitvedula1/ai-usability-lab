@@ -11,9 +11,11 @@ const g = globalThis as unknown as {
   __runs?: Map<string, RunRecord>;
   __hydrated?: Promise<void>;
   __persist?: Map<string, Promise<void>>;
+  __ownedRuns?: Set<string>;
 };
 const runs = (g.__runs ??= new Map<string, RunRecord>());
 const persistChains = (g.__persist ??= new Map<string, Promise<void>>());
+const ownedRuns = (g.__ownedRuns ??= new Set<string>());
 
 const TERMINAL: Step[] = ["completed", "blocked", "failed"];
 
@@ -89,9 +91,28 @@ export function createRun(url: string): RunRecord {
     stepLog: [{ step: "queued", at: Date.now() }],
     startedAt: Date.now(),
   };
+  ownedRuns.add(id);
   runs.set(id, rec);
   schedulePersist(rec);
   return rec;
+}
+
+/** Memory for a run this process is still executing. Otherwise read the file, so a CLI report shows up without a restart. */
+export async function loadRun(id: string): Promise<RunRecord | undefined> {
+  if (!/^[a-f0-9]{16}$/.test(id)) return undefined;
+  await ensureHydrated();
+  const mem = runs.get(id);
+  if (mem && ownedRuns.has(id) && !TERMINAL.includes(mem.step)) return mem;
+  try {
+    const raw = await readFile(path.join(DATA_DIR, id, "run.json"), "utf8");
+    const rec = JSON.parse(raw) as RunRecord;
+    if (rec.id !== id) return mem;
+    if (mem && ownedRuns.has(id) && !TERMINAL.includes(mem.step)) return mem;
+    runs.set(id, rec);
+    return rec;
+  } catch {
+    return mem;
+  }
 }
 
 export function getRun(id: string): RunRecord | undefined {
