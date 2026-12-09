@@ -412,7 +412,7 @@ function isResultCard(name: string, query: string): boolean {
 }
 
 function languagesIn(text: string): string[] {
-  const expanded = withLanguageTokens(text);
+  const expanded = withLanguageTokens(text.replace(/\{\{[^}]*\}\}/g, ""));
   const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(expanded));
   const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(expanded)).map(([, lang]) => lang);
   return [...new Set([...named, ...scripts])];
@@ -678,9 +678,81 @@ export function cartIsEmpty(text: string): boolean {
 }
 
 export function cleanStepNote(note: string): string {
-  const cleaned = note.replace(/\s*,?\s*as requested in the scenario\.?/gi, "").replace(/\s{2,}/g, " ").trim();
+  const cleaned = note
+    .replace(/\s*,?\s*as requested in the scenario\.?/gi, "")
+    .replace(/\s*,?\s*as per the task requirements\.?/gi, "")
+    .replace(/\(?\bISBN[:\s-]*97[89]\d{10}\)?/gi, "")
+    .replace(/\b97[89]\d{10}\b/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.,])/g, "$1")
+    .trim();
   if (cleaned && !/[.!?]$/.test(cleaned) && /[.!?]$/.test(note.trim())) return `${cleaned}.`;
   return cleaned;
+}
+
+function sentence(value: string): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  const cased = text[0].toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(cased) ? cased : `${cased}.`;
+}
+
+/** A step note is what happened, in the past tense. Planner instructions are not shown. */
+export function stepNote(action: string, target: string, note: string): string {
+  const kept = cleanStepNote(note);
+  if (/^(Opened the .+ edition of |Submitted the search|Selected “|Opened the cart|Opened the site|Clicked |Typed “|Pressed |The search did not run|Skipped )/i.test(kept)) {
+    return sentence(kept);
+  }
+  const name = cleanStepNote(target).replace(/\s+/g, " ").trim().slice(0, 80);
+  if (action === "type") {
+    const typed = (note.match(/“([^”]+)”|"([^"]+)"/) || [])[1] || (note.match(/“([^”]+)”|"([^"]+)"/) || [])[2] || name;
+    return `Typed “${cleanStepNote(typed).replace(/\.$/, "")}”.`;
+  }
+  if (action === "press" || /\b(submit search|press enter)\b/i.test(note)) {
+    if (/enter|search|submit/i.test(`${name} ${note}`)) {
+      const query = (note.match(/\bfor\s+(.+?)(?:\.|$)/i) || [])[1];
+      return query ? `Submitted the search for ${cleanStepNote(query).replace(/\.$/, "")}.` : "Submitted the search.";
+    }
+    return `Pressed ${name || "the key"}.`;
+  }
+  if (action === "click") {
+    if (/go to cart|shopping cart|view cart/i.test(name)) return "Opened the cart.";
+    if (/add to cart/i.test(name)) return "Clicked Add to Cart.";
+    if (/buy now/i.test(name)) return "Clicked Buy Now.";
+    if (/^(search|find|go)$/i.test(name)) return "Submitted the search.";
+    return name ? `Opened “${name}”.` : "Clicked the control.";
+  }
+  if (action === "open") return sentence(kept || "Opened the site as a first-time visitor");
+  if (action === "suggestion") return sentence(kept || `Selected “${name}”`);
+  return sentence(kept || "Continued");
+}
+
+/** A search submit that does not leave a results page that is already open. */
+export function redundantSearchStep(action: string, target: string, urlBefore: string, urlAfter: string, resultsAlreadyOpen: boolean): boolean {
+  if (!resultsAlreadyOpen || urlBefore !== urlAfter) return false;
+  return action === "press" || /\b(search|submit|enter)\b/i.test(`${action} ${target}`);
+}
+
+export const MISSING_COVER_RECOMMENDATION = "Show a real cover or photo for every result, and a clear fallback when the file is missing.";
+
+/** The recommendation that belongs to this finding, matched on the issue itself. */
+export function issueRecommendation(title: string, observation = ""): string {
+  const blob = `${title}\n${observation}`;
+  if (/did not stay in the cart|cart is empty/i.test(blob)) return "Keep the item in the cart after Add to Cart, and show it on the cart page.";
+  if (/did not load/i.test(blob)) return "Load the book details, and offer another edition when this one fails.";
+  if (/no cover|no image|missing .{0,40}(image|cover)|product image/i.test(blob)) return MISSING_COVER_RECOMMENDATION;
+  if (/0\.0/.test(blob)) return "Hide a rating until the item has reviews, instead of showing 0.0.";
+  if (/out of stock/i.test(blob)) return "Show which copies are available, and offer another edition that can be bought.";
+  if (/changed the search|instead of/i.test(blob)) return "Search for the words the visitor typed, or say clearly that the query was changed.";
+  if (/language|edition/i.test(blob)) return "Group or label other-language editions so the edition that matches the query is the obvious one.";
+  return "Fix this so the visitor can finish the task from the page they are on.";
+}
+
+/** A model finding about a missing cover uses the same title and recommendation as the measured one. */
+export function normalizeModelFinding<T extends { title: string; observation: string; recommendation?: string }>(finding: T): T {
+  const blob = `${finding.title}\n${finding.observation}`;
+  if (!/missing product image|no image available|cover image|product image is missing|image in cart|has no cover/i.test(blob)) return finding;
+  return { ...finding, title: "The product image is missing", recommendation: MISSING_COVER_RECOMMENDATION };
 }
 
 export function unrelatedResult(query: string, title: string): boolean {

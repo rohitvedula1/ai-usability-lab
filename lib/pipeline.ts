@@ -19,7 +19,7 @@ import {
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -124,6 +124,8 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     browser = await launchBrowser();
     const safe = await newSafeContext(browser, target.hostname);
     const page = await safe.context.newPage();
+    page.setDefaultTimeout(10_000);
+    page.setDefaultNavigationTimeout(20_000);
     const opened = await gotoWithRetry(page, target.toString());
     await dismissOverlays(page);
     let snap = await snapshotPage(page);
@@ -320,7 +322,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         !isGenericFinding(finding) &&
         !findingContradictsScreenshot(finding, screenshots),
     );
-    const findings = [...measured, ...modelFindings]
+    const findings = [...measured, ...modelFindings.map((finding) => normalizeModelFinding(finding))]
       .map((finding) => ({
         ...finding,
         severity: adjustedCoverSeverity({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }),
@@ -367,6 +369,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       return sum + estimateCost(model, part.reduce((s, c) => s + c.inputTokens, 0), part.reduce((s, c) => s + c.outputTokens, 0)).usd;
     }, 0);
 
+    const reportStrengths = evaluation.strengths.filter((item) => !item.screenshot_id || shotIds.has(item.screenshot_id)).slice(0, 5);
     const report: Report = {
       targetUrl: rec.url,
       finalUrl,
@@ -381,7 +384,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       personas: bounded.personas,
       useCases,
       score,
-      strengths: evaluation.strengths.filter((item) => !item.screenshot_id || shotIds.has(item.screenshot_id)).slice(0, 5),
+      strengths: reportStrengths,
       findings,
       limitations: [
         ...BASE_LIMITATIONS,
@@ -401,7 +404,12 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           ? [`${generic.length} model finding(s) were dropped because they were general layout opinions (density, clutter, cognitive load) and did not say what the task could not do.`]
           : []),
       ],
-      screenshots,
+      screenshots: screenshots.filter((shot) => {
+        const citedByStep = useCases.some((useCase) => useCase.steps.some((step) => step.screenshotId === shot.id));
+        const citedByFinding = findings.some((finding) => finding.screenshot_id === shot.id);
+        const citedByStrength = reportStrengths.some((item) => item.screenshot_id === shot.id);
+        return citedByStep || citedByFinding || citedByStrength;
+      }),
       usage: {
         inputTokens,
         outputTokens,
@@ -505,13 +513,7 @@ function measuredFindings(
             : issue.title.includes("different-language")
               ? `${personaName} added a different-language edition while trying to ${inSentence(useCase.title)}.`
               : `${personaName} can see this on the ${reportSurface(step.url, issue.observation)} while trying to ${inSentence(useCase.title)}.`,
-          recommendation: issue.title.includes("did not load")
-            ? "Load the book details, and offer another edition when this one fails."
-            : issue.title.includes("image")
-              ? "Show a real cover or photo for every result, and a clear fallback when the file is missing."
-              : issue.title.includes("0.0")
-                ? "Hide a rating until the item has reviews, instead of showing 0.0."
-                : "Group or label other-language editions so the edition that matches the query is the obvious one.",
+          recommendation: issueRecommendation(issue.title, issue.observation),
           severity: issue.severity,
           confidence: "high",
         });

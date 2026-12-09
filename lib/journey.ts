@@ -32,6 +32,8 @@ import {
   cartSignal,
   changedSearch,
   cleanStepNote,
+  redundantSearchStep,
+  stepNote,
   directProductJump,
   editionPhrase,
   isMenuLabel,
@@ -159,6 +161,8 @@ export async function runUseCaseJourney(opts: {
 }): Promise<JourneyOutcome> {
   const safe = await newSafeContext(opts.browser, opts.pinnedHost);
   let page = await safe.context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.setDefaultNavigationTimeout(20_000);
   const productPayloads = watchProductPayloads(page);
   const watchDialogs = (target: Page) => target.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
   watchDialogs(page);
@@ -169,7 +173,7 @@ export async function runUseCaseJourney(opts: {
   let actionsDone = 0;
 
   const push = (step: Omit<JourneyStep, "index">) => {
-    steps.push({ index: steps.length + 1, ...step, note: cleanStepNote(step.note || "") });
+    steps.push({ index: steps.length + 1, ...step, note: stepNote(step.action, step.target, step.note || "") });
   };
 
   let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
@@ -612,11 +616,17 @@ export async function runUseCaseJourney(opts: {
             })
             .catch(() => `${element.name} ${element.href || ""}`);
           const times = languageRejects.get(element.id) || 0;
-          const coverLabel = withLanguageTokens(`${own || element.name} ${element.href || ""}`);
+          const href = element.href || "";
+          const matched = snap.visibleCards.find((card) => {
+            const path = (card.match(/\/book\/[^\s\]}]+/) || [])[0] || "";
+            return Boolean(path) && href.includes(path);
+          });
+          const marked = (matched || "").match(/\{\{([^}]+)\}\}/)?.[1] || "";
+          const coverLabel = withLanguageTokens(`${own || element.name} ${element.href || ""} ${marked}`);
           language = resultClickRejection(
             searchedFor,
             coverLabel,
-            snap.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+            snap.visibleCards.map((card) => withLanguageTokens(card.replace(/\{\{[^}]*\}\}/g, ""))),
             times,
           );
           if (language) languageRejects.set(element.id, times + 1);
@@ -661,6 +671,11 @@ export async function runUseCaseJourney(opts: {
         }
         if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label)) {
           await settleCart(page).catch(() => {});
+        }
+        const resultsAlready = sawResults || resultsPageSeen(snap.url, snap.bodyText);
+        if (redundantSearchStep(action.type, performed.label, snap.url, page.url(), resultsAlready)) {
+          replan = true;
+          break;
         }
         if (!performed.skipped) actionsDone += 1;
         const problem = performed.problem || performed.skipped;
@@ -805,6 +820,7 @@ export async function runUseCaseJourney(opts: {
           if (alreadyInCart) addedForeign = edition;
           else if (!returnedForEdition) {
             returnedForEdition = true;
+            if (steps[steps.length - 1]) steps[steps.length - 1].resultIssues = [];
             stuck = `This product is ${editionPhrase(edition)} of “${searchedFor}”. Go back to the results and open a different result.`;
             await page.goBack({ timeout: 8_000 }).catch(() => {});
             replan = true;

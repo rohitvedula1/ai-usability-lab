@@ -160,17 +160,20 @@ function isTransientMessage(message: string): boolean {
   return /timeout|net::|ECONN|ENOTFOUND|EAI_AGAIN|aborted|socket hang up/i.test(message);
 }
 
-export async function gotoWithRetry(page: Page, url: string, attempts = 3): Promise<{ status: number | null; error: string | null }> {
+export const PAGE_LOAD_ATTEMPTS = 2;
+export const PAGE_LOAD_TIMEOUT_MS = 20_000;
+
+export async function gotoWithRetry(page: Page, url: string, attempts = PAGE_LOAD_ATTEMPTS): Promise<{ status: number | null; error: string | null }> {
   let last = "The page did not load.";
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: PAGE_LOAD_TIMEOUT_MS });
       const status = response?.status() ?? null;
       if (status && [408, 425, 429, 500, 502, 503, 504].includes(status) && attempt < attempts - 1) {
         await page.waitForTimeout(700 * (attempt + 1));
         continue;
       }
-      await page.waitForLoadState("load", { timeout: 8_000 }).catch(() => {});
+      await page.waitForLoadState("load", { timeout: 5_000 }).catch(() => {});
       return { status, error: null };
     } catch (error) {
       last = (error as Error).message.split("\n")[0];
@@ -587,7 +590,7 @@ async function annotateIsbnLanguages(page: Page, cards: string[]): Promise<strin
   return cards.map((card) => {
     const isbn = cardNeedsLanguage(card);
     const lang = isbn ? cache.get(isbn) : "";
-    return lang ? `${card} [[${lang}]]` : card;
+    return lang ? `${card} {{${lang}}}` : card;
   });
 }
 

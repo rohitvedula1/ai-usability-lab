@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isBlockedIp, parseTargetUrl, preflight, UnsafeUrlError } from "../lib/safety.ts";
+import { DNS_LOOKUP_MS, isBlockedIp, parseTargetUrl, preflight, UnsafeUrlError, withDeadline } from "../lib/safety.ts";
 
 test("blocks loopback, private, link-local and metadata IPs", () => {
   for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1"]) {
@@ -47,6 +47,14 @@ test("rejects bad schemes, credentials, odd ports and local hostnames", () => {
 test("adds https:// when missing and accepts normal sites", () => {
   assert.equal(parseTargetUrl("example.com").toString(), "https://example.com/");
   assert.equal(parseTargetUrl(" https://www.example.org/pricing ").hostname, "www.example.org");
+});
+
+test("a DNS lookup that never returns does not stall", async () => {
+  assert.ok(DNS_LOOKUP_MS <= 2_000);
+  const started = Date.now();
+  const value = await withDeadline(new Promise<boolean>(() => {}), 40, true);
+  assert.equal(value, true);
+  assert.ok(Date.now() - started < 500);
 });
 
 test("preflight rejects private IP targets", async () => {

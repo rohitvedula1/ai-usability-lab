@@ -201,6 +201,7 @@ test("a section heading is replaced by the typed book, and the task starts at th
   assert.match(named.scenario || "", /Search for Atomic Habits/);
   assert.doesNotMatch(`${named.title} ${named.scenario} ${named.success_criteria}`, /Top Books/);
   assert.equal(shopStartState("Scrolled down to the 'BW Top Books' section on the home page."), "At the top of the homepage, with no account.");
+  assert.equal(shopStartState("Product detail page of Atomic Habits"), "At the top of the homepage, with no account.");
   const shaped = prepareUseCases(
     [
       {

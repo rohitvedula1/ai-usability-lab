@@ -14,7 +14,12 @@ import {
   bookTitleFromCard,
   cardNeedsLanguage,
   coverProbePlan,
+  issueRecommendation,
   isSectionHeading,
+  MISSING_COVER_RECOMMENDATION,
+  normalizeModelFinding,
+  redundantSearchStep,
+  stepNote,
   languageNearIsbn,
   matchingShot,
   payloadReadPlan,
@@ -831,6 +836,41 @@ test("a missing related cover is not reported as the main product image", () => 
   assert.equal(main?.title, "The product image is missing");
   assert.equal(reportSurface("https://www.bookswagon.com/book/atomic-habits/9789390085255", related?.observation || ""), "product page");
   assert.equal(reportSurface("https://www.bookswagon.com/search-books/atomic-habits", "A result card says No Image Available"), "results page");
+});
+
+test("a missing cover gets the cover recommendation, and a hidden language is not named", () => {
+  assert.equal(issueRecommendation("A related book has no cover", "A card in the related-books row on the product page shows “No Image Available”."), MISSING_COVER_RECOMMENDATION);
+  assert.match(issueRecommendation("Book cards show 0.0", "Same as Ever shows 0.0 next to the price."), /0\.0/);
+  assert.match(issueRecommendation("Results include other-language editions", "Page text shows Tamil."), /other-language/);
+  assert.doesNotMatch(issueRecommendation("A related book has no cover"), /other-language/);
+  const hidden = resultPageIssues(
+    "Atomic Habits",
+    ["Atomic Habits 4.8 ₹339 [[/book/atomic-habits-james-clear/9780735211292]] {{Punjabi}}"],
+    "",
+    "https://www.bookswagon.com/search-books/atomic-habits",
+  );
+  assert.equal(hidden.some((issue) => /Punjabi/.test(issue.observation)), false);
+  const normalized = normalizeModelFinding({
+    title: "Missing Product Image in Cart",
+    observation: "The cart line for Atomic Habits has no cover.",
+    recommendation: "Ensure product cover images are properly loaded and displayed within the shopping cart view.",
+  });
+  assert.equal(normalized.title, "The product image is missing");
+  assert.equal(normalized.recommendation, MISSING_COVER_RECOMMENDATION);
+});
+
+test("step notes describe what happened, and a search submit on an open results page is dropped", () => {
+  assert.equal(
+    stepNote("click", "Atomic Habits", "Opening the standard English edition of Atomic Habits (ISBN 9781847943910) to match the query language."),
+    "Opened “Atomic Habits”.",
+  );
+  assert.equal(stepNote("click", "Add to Cart", "Add the English edition of Atomic Habits to the cart as per the task requirements."), "Clicked Add to Cart.");
+  assert.equal(stepNote("click", "Go to Cart", "click Go to Cart"), "Opened the cart.");
+  assert.equal(stepNote("press", "Enter", "Submit search for Atomic Habits"), "Submitted the search for Atomic Habits.");
+  assert.equal(stepNote("click", "Atomic Habits", "Opened the Hindi edition of “Atomic Habits”."), "Opened the Hindi edition of “Atomic Habits”.");
+  assert.equal(redundantSearchStep("press", "Enter", "https://www.bookswagon.com/search-books/atomic-habits", "https://www.bookswagon.com/search-books/atomic-habits", true), true);
+  assert.equal(redundantSearchStep("press", "Enter", "https://www.bookswagon.com/", "https://www.bookswagon.com/search-books/atomic-habits", false), false);
+  assert.match(resultClickRejection("Atomic Habits", "Atomic Habits {{Hindi}}", ["Atomic Habits James Clear ₹339 /book/atomic-habits-james-clear/9780735211292"]) || "", /another language/);
 });
 
 test("a 0.0 that is not on a visible card is not a finding", () => {

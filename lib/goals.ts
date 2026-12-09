@@ -57,8 +57,8 @@ export function genericPhrase(text: string): string | null {
 
 /** A search task starts at the top of the page, not scrolled to a homepage section. */
 export function shopStartState(start: string): string {
-  if (/scroll|top books|now trending|bw top|bestseller|section/i.test(start)) return "At the top of the homepage, with no account.";
-  return start;
+  if (/^at the top of the homepage\b/i.test(start.trim())) return start.trim();
+  return "At the top of the homepage, with no account.";
 }
 
 /** A shop task title is always this sentence, built from the query that was typed. */

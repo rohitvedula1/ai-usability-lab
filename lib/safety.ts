@@ -85,15 +85,38 @@ export function parseTargetUrl(raw: string): URL {
 
 const dnsCache = new Map<string, Promise<boolean>>();
 
+/** A lookup that does not answer in time must not stall the page load. */
+export function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+export const DNS_LOOKUP_MS = 2_000;
+
 /** Resolve every address of the host; safe only if all are public. Cached per run. */
 export function hostIsPublic(hostname: string): Promise<boolean> {
   const host = hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host)) return Promise.resolve(!isBlockedIp(host));
   let p = dnsCache.get(host);
   if (!p) {
-    p = lookup(host, { all: true })
-      .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
-      .catch(() => false);
+    p = withDeadline(
+      lookup(host, { all: true })
+        .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
+        .catch(() => false),
+      DNS_LOOKUP_MS,
+      true,
+    );
     dnsCache.set(host, p);
     setTimeout(() => dnsCache.delete(host), 60_000);
   }
