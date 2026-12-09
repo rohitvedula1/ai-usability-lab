@@ -17,8 +17,10 @@ import {
   isSectionHeading,
   languageNearIsbn,
   matchingShot,
+  payloadReadPlan,
   productCoverIssue,
   reportSurface,
+  shouldSubmitSearch,
   cartIsEmpty,
   cartSignal,
   changedSearch,
@@ -829,6 +831,26 @@ test("a missing related cover is not reported as the main product image", () => 
   assert.equal(main?.title, "The product image is missing");
   assert.equal(reportSurface("https://www.bookswagon.com/book/atomic-habits/9789390085255", related?.observation || ""), "product page");
   assert.equal(reportSurface("https://www.bookswagon.com/search-books/atomic-habits", "A result card says No Image Available"), "results page");
+});
+
+test("a 0.0 that is not on a visible card is not a finding", () => {
+  const url = "https://www.bookswagon.com/search-books/the-psychology-of-money";
+  const visible = ["The Psychology of Money Morgan Housel 4.5 ₹275", "The Psychology of Money Morgan Housel 4.3 ₹407"];
+  const issues = resultPageIssues("The Psychology of Money", visible, "281 titles found 0.0 ₹100 below the fold", url);
+  assert.equal(issues.some((issue) => /0\.0/.test(issue.observation)), false);
+  const shown = resultPageIssues("The Psychology of Money", ["The Psychology of Money 0.0 ₹215"], "", url);
+  assert.ok(shown.some((issue) => /shows 0\.0/.test(issue.observation)));
+  const bengali = resultPageIssues("The Psychology of Money", ["The Psychology of Money 4.1 ₹215 [[/book/the-psychology-of-money-bengali/9780000000000]]"], "", url);
+  assert.match(bengali.find((issue) => /other-language/.test(issue.title))?.observation || "", /Bengali/);
+});
+
+test("the journey submits a typed search after empty plans, and unread bodies stay capped", () => {
+  assert.equal(shouldSubmitSearch({ shop: true, query: "Atomic Habits", sawResults: false, idlePlans: 2 }), true);
+  assert.equal(shouldSubmitSearch({ shop: true, query: "Atomic Habits", sawResults: false, idlePlans: 1 }), false);
+  assert.equal(shouldSubmitSearch({ shop: true, query: "Atomic Habits", sawResults: true, idlePlans: 4 }), false);
+  assert.equal(payloadReadPlan(0, "text/html"), "skip");
+  assert.equal(payloadReadPlan(0, "application/json"), "slice");
+  assert.equal(payloadReadPlan(500_000, "application/json"), "skip");
 });
 
 test("cover probes and confirmation waits stay short", () => {

@@ -40,6 +40,7 @@ import {
   productFailureNote,
   resultsPageSeen,
   searchSubmitBlock,
+  shouldSubmitSearch,
   unrelatedResult,
   userStepNote,
   withLanguageTokens,
@@ -178,7 +179,6 @@ export async function runUseCaseJourney(opts: {
     snap ? `${snap.title}\n${snap.bodyText}\n${snap.productDetails}` : "";
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
-    await dismissSkeletonSuggestion(page).catch(() => {});
     loadFailure = "";
     productStuck = false;
     lastSettle = await settlePage(page).catch(() => lastSettle);
@@ -203,6 +203,8 @@ export async function runUseCaseJourney(opts: {
       await pauseHero(page).catch(() => {});
     }
     if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
+    await dismissSkeletonSuggestion(page).catch(() => {});
+    if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -260,6 +262,8 @@ export async function runUseCaseJourney(opts: {
     let cartLost = false;
     let sawAddToast = false;
     let searchedFor = "";
+    let idlePlans = 0;
+    let searchSubmitted = false;
     let seenCount: { n: string; noun: string } | null = null;
     const languageRejects = new Map<string, number>();
     const noteResults = (text: string, cards: readonly string[], imagesReady: boolean) => {
@@ -407,9 +411,54 @@ export async function runUseCaseJourney(opts: {
     let stuck = "";
     let repeatSkips = 0;
     let transientTries = 0;
+    const submitTypedSearch = async (): Promise<boolean> => {
+      await dismissSkeletonSuggestion(page).catch(() => {});
+      const beforeUrl = page.url();
+      await page.keyboard.press("Enter").catch(() => {});
+      await page.waitForURL((url) => url.toString() !== beforeUrl, { timeout: 4_000 }).catch(() => {});
+      if (page.url() === beforeUrl) {
+        await page.evaluate(() => {
+          const field = document.querySelector("input[type='search'], input[placeholder*='Search' i], input");
+          const form = field?.closest("form");
+          if (form instanceof HTMLFormElement) form.requestSubmit();
+          else if (field instanceof HTMLInputElement) field.form?.requestSubmit();
+        }).catch(() => {});
+        await page.waitForURL((url) => url.toString() !== beforeUrl, { timeout: 4_000 }).catch(() => {});
+      }
+      await dismissSkeletonSuggestion(page).catch(() => {});
+      lastSettle = await settlePage(page, 4_000).catch(() => lastSettle);
+      const after = await snapshotPage(page).catch(() => startSnap);
+      const opened = resultsPageSeen(page.url(), after.bodyText) || page.url() !== beforeUrl;
+      const shot = await capture(`${opts.useCase.id} submitted search`, true);
+      push({
+        action: "press",
+        target: "Enter",
+        note: opened ? `Submitted the search for ${searchedFor}.` : "The search did not run.",
+        url: page.url(),
+        screenshotId: shot,
+        problem: null,
+        agentIssue: false,
+      });
+      if (resultsPageSeen(page.url(), after.bodyText)) {
+        sawResults = true;
+        noteResults(visiblePageText(after.bodyText, after.imageAlts, after.placeholderCovers), after.visibleCards, lastSettle.imagesReady);
+      }
+      searchSubmitted = true;
+      return resultsPageSeen(page.url(), after.bodyText);
+    };
     const maxCalls = opts.maxReplans + 1;
     let call = 0;
     while (call < maxCalls && actionsDone < opts.maxSteps && Date.now() < opts.deadline) {
+      if (shouldSubmitSearch({ shop: shopTask, query: searchedFor, sawResults, idlePlans })) {
+        const opened = await submitTypedSearch();
+        idlePlans = 0;
+        if (!opened) {
+          notes = "The search did not run.";
+          status = "partial";
+          break;
+        }
+        continue;
+      }
       snap = await snapshotPage(page);
       let batch: ActionBatch;
       try {
@@ -455,9 +504,12 @@ export async function runUseCaseJourney(opts: {
 
       const actions = (batch.actions ?? []).slice(0, 3);
       if (actions.length === 0) {
+        idlePlans += 1;
+        if (shouldSubmitSearch({ shop: shopTask, query: searchedFor, sawResults, idlePlans })) continue;
         notes = notes || "The planner returned no further action.";
         break;
       }
+      const stepsBefore = steps.length;
 
       let stopLoop = false;
       let replan = false;
@@ -469,6 +521,11 @@ export async function runUseCaseJourney(opts: {
           break;
         }
         if (action.type === "done" || action.type === "stop") {
+          if (shopTask && searchedFor && !sawResults) {
+            idlePlans = 2;
+            replan = true;
+            break;
+          }
           status = terminalStatus(action);
           notes = action.note || action.reason || notes || "The planner ended the task.";
           if (status === "completed") {
@@ -831,8 +888,17 @@ export async function runUseCaseJourney(opts: {
         }
         if (actionsDone >= opts.maxSteps) break;
       }
+      if (steps.length === stepsBefore) idlePlans += 1;
+      else idlePlans = 0;
       if (stopLoop) break;
       if (replan) continue;
+    }
+    if (shopTask && searchedFor && !sawResults && !searchSubmitted) {
+      const opened = await submitTypedSearch();
+      if (!opened) {
+        notes = "The search did not run.";
+        status = "partial";
+      }
     }
 
     if (shopTask && !addedForeign && !/\/cart\b/i.test(page.url()) && cartAdvanced(startSnap.bodyText, (await snapshotPage(page).catch(() => startSnap)).bodyText)) {

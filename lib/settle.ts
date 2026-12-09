@@ -92,22 +92,18 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
 export async function pauseHero(page: Page): Promise<void> {
   await page
     .evaluate(() => {
-      const win = window as Window & { __aulHero?: number };
-      const tracks = () => Array.from(document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex")) as HTMLElement[];
-      const lock = () => {
-        for (const el of tracks()) {
-          el.style.setProperty("transition", "none", "important");
-          el.style.setProperty("transform", "translate3d(0px, 0px, 0px)", "important");
-        }
-      };
-      lock();
-      if (!win.__aulHero) {
-        win.__aulHero = window.setInterval(lock, 50);
-        window.setTimeout(() => {
-          if (win.__aulHero) window.clearInterval(win.__aulHero);
-          win.__aulHero = 0;
-        }, 2_000);
+      const styleId = "aul-hero-lock";
+      if (!document.getElementById(styleId)) {
+        const style = document.createElement("style");
+        style.id = styleId;
+        style.textContent = "[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex { transform: translate3d(0px, 0px, 0px) !important; transition: none !important; animation: none !important; }";
+        document.head.appendChild(style);
       }
+      document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex").forEach((node) => {
+        const el = node as HTMLElement;
+        el.style.setProperty("transition", "none", "important");
+        el.style.setProperty("transform", "translate3d(0px, 0px, 0px)", "important");
+      });
     })
     .catch(() => {});
 }
@@ -116,14 +112,14 @@ export async function pauseHero(page: Page): Promise<void> {
 export async function skeletonSuggestionOpen(page: Page): Promise<boolean> {
   return page
     .evaluate(() => {
-      const input = document.activeElement instanceof HTMLElement ? document.activeElement : document.querySelector("input");
+      const input = (document.querySelector("input[type='search'], input[placeholder*='Search' i], input") as HTMLElement | null);
       if (!input) return false;
       const box = input.getBoundingClientRect();
       let bars = 0;
       for (const el of Array.from(document.querySelectorAll("div, span, li"))) {
         const rect = el.getBoundingClientRect();
-        const near = rect.top >= box.bottom - 8 && rect.top < box.bottom + 320 && Math.abs(rect.left - box.left) < 480;
-        if (!near || rect.height < 6 || rect.height > 28 || rect.width < 100) continue;
+        const near = rect.top >= box.bottom - 12 && rect.top < box.bottom + 420 && rect.left > box.left - 40 && rect.left < box.right;
+        if (!near || rect.height < 2 || rect.height > 48 || rect.width < 80) continue;
         const style = getComputedStyle(el);
         if (style.display === "none" || style.visibility === "hidden") continue;
         const text = (el.textContent || "").replace(/\s+/g, " ").trim();
@@ -137,7 +133,11 @@ export async function skeletonSuggestionOpen(page: Page): Promise<boolean> {
 export async function dismissSkeletonSuggestion(page: Page): Promise<void> {
   if (!(await skeletonSuggestionOpen(page))) return;
   await page.keyboard.press("Escape").catch(() => {});
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(150);
+  if (!(await skeletonSuggestionOpen(page))) return;
+  await page.mouse.click(8, 8).catch(() => {});
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(150);
 }
 
 /** In-view covers that are still a blank or pulse placeholder. */

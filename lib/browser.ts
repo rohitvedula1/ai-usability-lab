@@ -3,7 +3,7 @@
 // the target site for navigation, and refuse payment / personal-data posts.
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
-import { COVER_BYTE_CAP, COVER_PROBE_MS, cardNeedsLanguage, coverPlaceholder, coverProbePlan, languageFromEmbedded, upstreamImageUrl } from "./evidence.ts";
+import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, cardNeedsLanguage, coverPlaceholder, coverProbePlan, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
 import { sameSite } from "./site.ts";
 
@@ -392,7 +392,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     const moreTop = moreHeading ? moreHeading.getBoundingClientRect().top : Number.POSITIVE_INFINITY;
     const imageNodes = Array.from(document.querySelectorAll("img")).map((img) => {
       const rect = img.getBoundingClientRect();
-      const inView = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 24 && rect.height > 24;
+      const shown = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+      const inView = shown >= 16 && rect.width > 24 && rect.left < window.innerWidth && rect.right > 0;
       const role = !productPage ? "card" : rect.height >= 120 && rect.top + rect.height / 2 < moreTop ? "main" : "related";
       return {
         alt: clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")),
@@ -416,22 +417,36 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
       .slice(0, 10);
-    const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 24 && rect.height > 12;
+    const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 8 && rect.height > 8;
     const visibleCards: string[] = [];
+    let visiblePlaceholder = false;
+    for (const node of Array.from(document.querySelectorAll("body *"))) {
+      const label = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (!/^no image( available)?$/i.test(label)) continue;
+      const rect = node.getBoundingClientRect();
+      const shown = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+      if (shown >= 8 && rect.left < window.innerWidth && rect.right > 0) visiblePlaceholder = true;
+    }
     for (const link of Array.from(document.querySelectorAll("a"))) {
-      if (!visible(link) || !(link instanceof HTMLAnchorElement)) continue;
+      if (!(link instanceof HTMLAnchorElement)) continue;
       const heading = link.querySelector("h1, h2, h3");
-      const box = (heading || link).getBoundingClientRect();
-      if (!fullyIn(box)) continue;
+      const image = link.querySelector("img");
+      const imageBox = image?.getBoundingClientRect();
+      const imageShown = imageBox ? Math.min(imageBox.bottom, window.innerHeight) - Math.max(imageBox.top, 0) : 0;
+      const imageVisible = Boolean(imageBox && imageShown >= 16 && imageBox.left < window.innerWidth && imageBox.right > 0);
+      const headingBox = heading?.getBoundingClientRect();
+      if (!imageVisible && !(headingBox && fullyIn(headingBox))) continue;
       const text = clean(link.innerText);
       const priceEl = link.querySelector("[class*='price' i]");
-      const price = clean(priceEl?.textContent || "") || (text.match(/(?:[₹$€£]|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/) || [])[0] || "";
-      if (!price) continue;
+      const priceBox = priceEl?.getBoundingClientRect();
+      const price = priceBox && fullyIn(priceBox) ? clean(priceEl?.textContent || "") : (text.match(/(?:[₹$€£]|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/) || [])[0] || "";
+      if (!price && !imageVisible) continue;
       const headingText = clean(heading?.textContent || heading?.getAttribute("title") || "");
       const ratingEl = link.querySelector("[aria-label*='rating' i], [class*='rating' i]");
-      const rating = ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || text).match(/\d\.\d/) || [])[0] || "";
+      const ratingBox = ratingEl?.getBoundingClientRect();
+      const rating = ratingBox && fullyIn(ratingBox) ? ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || "").match(/\d\.\d/) || [])[0] || "" : "";
       const path = link.pathname;
-      const card = clean(`${headingText || text} ${rating} ${price} [[${path} ${heading?.getAttribute("title") || ""} ${link.querySelector("img")?.getAttribute("alt") || ""}]]`);
+      const card = clean(`${headingText || text} ${rating} ${price} [[${path} ${heading?.getAttribute("title") || ""} ${image?.getAttribute("alt") || ""}]]`);
       if (visibleCards.includes(card)) continue;
       visibleCards.push(card);
       if (visibleCards.length >= 24) break;
@@ -471,7 +486,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     return {
       title: document.title,
       headings,
-      bodyText: clean(`${document.body?.innerText || ""}\n${quantityNotes.join(" ")}`).slice(0, 5000),
+      bodyText: clean(`${document.body?.innerText || ""}\n${quantityNotes.join(" ")}${visiblePlaceholder ? "\nNo Image Available" : ""}`).slice(0, 5000),
       elements,
       imageAlts,
       productTitle,
@@ -586,13 +601,14 @@ export function watchProductPayloads(page: Page): { read(): string } {
     if (!/json|javascript|html|text|x-component/i.test(type)) return;
     if (!/book|product|_rsc|search|api/i.test(url)) return;
     const length = Number(response.headers()["content-length"] || 0);
-    if (length > 400_000) return;
+    if (payloadReadPlan(length, type) === "skip") return;
     void response
-      .text()
-      .then((body) => {
+      .body()
+      .then((bytes) => {
+        const body = bytes.subarray(0, PAYLOAD_BYTE_CAP).toString("utf8");
         if (!/language/i.test(body) || !/97[89]\d{10}/.test(body)) return;
         if (chunks.reduce((sum, chunk) => sum + chunk.length, 0) > 300_000) return;
-        chunks.push(body.slice(0, 80_000));
+        chunks.push(body);
       })
       .catch(() => {});
   });
@@ -614,12 +630,17 @@ export async function readProductDetails(page: Page): Promise<string> {
       })
       .catch(() => "");
   const current = await collect();
-  if (/language/i.test(current)) return current;
-  await page.getByRole("tab", { name: /product details/i }).click({ timeout: 1_200 }).catch(async () => {
-    await page.getByText(/^product details$/i).first().click({ timeout: 800 }).catch(() => {});
-  });
-  await page.waitForTimeout(250);
-  return collect();
+  let opened = false;
+  if (!/language/i.test(current)) {
+    await page.getByRole("tab", { name: /product details/i }).click({ timeout: 1_200 }).catch(async () => {
+      await page.getByText(/^product details$/i).first().click({ timeout: 800 }).catch(() => {});
+    });
+    opened = true;
+    await page.waitForTimeout(250);
+  }
+  const details = await collect();
+  if (opened) await page.getByRole("tab", { name: /about the book/i }).click({ timeout: 800 }).catch(() => {});
+  return details || current;
 }
 
 export async function shoot(page: Page): Promise<Buffer> {

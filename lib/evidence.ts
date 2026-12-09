@@ -499,8 +499,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
     });
   }
   const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
-  const zeroOnPage = /search-books|\/search\b/i.test(url) && /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText);
-  if (zeroCards.length || zeroOnPage) {
+  if (zeroCards.length) {
     const names = [...new Set(zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 8);
     const home = isHomepage(url);
     const subject = names.length ? joinAnd(names) : home ? "A book card" : `A result card for “${name}”`;
@@ -637,6 +636,19 @@ export function matchingShot(shots: readonly Uint8Array[], next: Uint8Array): nu
 export const COVER_PROBE_MS = 1_500;
 export const COVER_BYTE_CAP = 100_000;
 export const ADD_CONFIRM_MS = 3_000;
+export const PAYLOAD_BYTE_CAP = 80_000;
+
+/** A typed shop search that never opened results should be submitted by the journey, not left to another empty planner turn. */
+export function shouldSubmitSearch(input: { shop: boolean; query: string; sawResults: boolean; idlePlans: number }): boolean {
+  return input.shop && input.query.trim().length > 0 && !input.sawResults && input.idlePlans >= 2;
+}
+
+/** Missing content-length must not pull an entire HTML document. JSON is kept, then sliced. */
+export function payloadReadPlan(contentLength: number, contentType: string, cap = PAYLOAD_BYTE_CAP): "skip" | "slice" {
+  if (contentLength > cap) return "skip";
+  if (contentLength <= 0 && !/json|x-component|javascript/i.test(contentType)) return "skip";
+  return "slice";
+}
 
 export function coverProbePlan(src: string, contentType: string, length: number, base = "https://www.bookswagon.com"): "placeholder" | "real" | "peek" {
   if (coverPlaceholder(src, contentType, base, { length })) return "placeholder";

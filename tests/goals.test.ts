@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTypedQuery, concreteShopSubject, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
+import { applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -91,14 +91,14 @@ test("a trending book is kept as the subject, and a typed query replaces a match
     },
     "The Midnight Library",
   );
-  assert.equal(midnight.title, "Add The Midnight Library to the cart");
+  assert.equal(midnight.title, "Find and add The Midnight Library to the cart");
   assert.equal(midnight.scenario, shopScenario("The Midnight Library"));
   assert.doesNotMatch(midnight.scenario || "", /homepage/);
   assert.equal(midnight.success_criteria, "The cart contains The Midnight Library.");
-  assert.equal(midnight.expected_outcome, "The Midnight Library is added.");
-  assert.equal(midnight.task_hints?.[0], "find The Midnight Library");
+  assert.equal(midnight.expected_outcome, "The cart shows The Midnight Library, before checkout.");
+  assert.equal(midnight.task_hints?.[0], "search for The Midnight Library");
   assert.equal(named.success_criteria, "The cart contains Atomic Habits.");
-  assert.equal(named.expected_outcome, "The cart shows Atomic Habits.");
+  assert.equal(named.expected_outcome, "The cart shows Atomic Habits, before checkout.");
   assert.match((named.task_hints || []).join(" "), /Atomic Habits/);
   assert.match(shaped[0].scenario || "", /trending fiction book/);
   assert.match(shaped[0].success_criteria || "", /cart contains trending fiction book/);
@@ -218,4 +218,30 @@ test("a section heading is replaced by the typed book, and the task starts at th
   );
   assert.equal(shaped[0].start_state, "At the top of the homepage, with no account.");
   assert.match(shaped[0].title, /Top Books/);
+  const consistent = applyTypedQuery(
+    {
+      title: "Add Atomic Habits to the shopping cart",
+      scenario: "Aarav finds Atomic Habits on the landing page and decides to add it to his shopping cart.",
+      success_criteria: "The cart contains Atomic Habits.",
+      expected_outcome: "Added.",
+      task_hints: ["add Atomic Habits"],
+    },
+    "Atomic Habits",
+  );
+  assert.equal(consistent.title, "Find and add Atomic Habits to the cart");
+  assert.equal(consistent.scenario, shopScenario("Atomic Habits"));
+  assert.equal(genericPhrase("Find and add a non-fiction book to the cart"), null);
+  const nonFiction = applyTypedQuery(
+    {
+      title: "Find and add a non-fiction book to the cart",
+      scenario: "Aarav finds a non-fiction book on the landing page and decides to add it to his shopping cart.",
+      success_criteria: "The cart contains a non-fiction book.",
+      expected_outcome: "Added.",
+      task_hints: ["search for non-fiction"],
+    },
+    "The Psychology of Money",
+  );
+  assert.equal(nonFiction.title, "Find and add The Psychology of Money to the cart");
+  assert.equal(nonFiction.scenario, shopScenario("The Psychology of Money"));
+  assert.doesNotMatch(`${nonFiction.title} ${nonFiction.scenario} ${nonFiction.success_criteria}`, /non-/);
 });

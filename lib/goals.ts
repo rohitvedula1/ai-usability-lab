@@ -51,7 +51,7 @@ function isGenericSubject(value: string): boolean {
 
 /** A description in the task text, such as "specific fiction author", rather than a book title. */
 export function genericPhrase(text: string): string | null {
-  const match = text.match(/\b(?:specific\s+)?(?:fiction\s+)?(?:author|bestselling book|fiction book|novel)\b/i);
+  const match = text.match(/(?<!non-)\b(?:specific\s+)?(?:fiction\s+)?(?:author|bestselling book|fiction book|novel)\b/i);
   return match ? match[0] : null;
 }
 
@@ -61,22 +61,37 @@ export function shopStartState(start: string): string {
   return start;
 }
 
-/** Once the agent types a real query, replace a generic "matching item" subject. */
+/** A shop task title is always this sentence, built from the query that was typed. */
+export function shopTaskTitle(query: string): string {
+  return dropDoubleArticle(`Find and add ${query.trim()} to the cart`);
+}
+
+/** Once the agent types a real query, the shop task uses that book. Other tasks only swap a whole generic phrase. */
 export function applyTypedQuery<U extends { title: string; scenario?: string; success_criteria?: string; expected_outcome?: string; task_hints?: string[] }>(useCase: U, typed: string): U {
   const subject = typed.trim();
+  if (subject.length < 3 || isMenuLabel(subject)) return useCase;
+  const shop = taskKind({ title: useCase.title, scenario: useCase.scenario, hints: useCase.task_hints, successCriteria: useCase.success_criteria }) === "cart";
+  if (shop) {
+    return {
+      ...useCase,
+      title: shopTaskTitle(subject),
+      scenario: shopScenario(subject),
+      success_criteria: dropDoubleArticle(`The cart contains ${subject}.`),
+      expected_outcome: dropDoubleArticle(`The cart shows ${subject}, before checkout.`),
+      task_hints: [`search for ${subject}`, "open the result in the same language as the query", "add it to the cart"].map(dropDoubleArticle),
+    };
+  }
   const current = goalSubject(useCase);
   const shown = (useCase.title.match(/\b(?:BW\s+Top Books|Top Books|Now Trending|Bestsellers?|Browse Fiction|Featured Authors|Today'?s Deal)\b/i) || [])[0];
   const phrase = shown || genericPhrase(useCase.title) || current;
   const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current) || isMenuLabel(current) || isMenuLabel(phrase) || Boolean(shown);
-  if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
-  const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
+  if (!generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
+  const pattern = new RegExp(`(?<!non-)(?:\\b(?:a|an)\\s+)?${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "ig");
   const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
-  const scenario = swap(useCase.scenario);
-  const homepageClick = /from the homepage|clicks on|on the homepage/i.test(scenario);
   return {
     ...useCase,
     title: swap(useCase.title),
-    scenario: homepageClick ? shopScenario(subject) : scenario,
+    scenario: swap(useCase.scenario),
     success_criteria: swap(useCase.success_criteria),
     expected_outcome: swap(useCase.expected_outcome),
     task_hints: (useCase.task_hints || []).map((hint) => swap(hint)),
