@@ -79,6 +79,14 @@ Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where 
 - “No Image Available” is read from image alt, aria-label, and title, because `innerText` never includes them. The language finding says which languages the page text shows and does not claim that list is every cover.
 - A foreign edition is decided from the product title, the Product Details block, and cover alt text. A Latin subtitle or an author name is not enough, and a language menu that lists several languages is ignored.
 
+## Follow-up fixes (Bookswagon missing cover, run facd507deaa9ca99)
+
+- The fourth Atomic Habits card's alt is "Cover of Atomic Habits". The words "No Image Available" are painted into the image. That file is `image/gif` at `/api/cover/910/9781847943910.jpg`, then re-encoded by `/_next/image`, so neither innerText, alt, nor a no-image filename matches. Visible covers are checked with HEAD, and a GIF cover is recorded as the missing-image finding.
+- After Shopping Cart, the journey waits until the spinner is gone and the cart lists the item. If the browser then lands on `/cart`, that URL is the last step's URL as well as `visitedUrl`. The note includes the cart count when the cart shows one.
+- A model limitation about a brief suggestion spinner is dropped. A spinner that never finished is kept.
+- Landing screenshots wait for in-view images to decode, and a landing shot that is still waiting is not saved.
+- An out-of-stock product page (Out of Stock, Notify Me, product details, or a title plus a price) is loaded content. A hotel URL such as `/16064-hotel` is not treated as a shop skeleton.
+
 ## Tests run
 
 - `npm test`: 20/20 pass (SSRF, interaction boundary, persona/use-case caps, score rubric `ux-score-v0.2`).

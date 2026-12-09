@@ -6,6 +6,10 @@ import {
   alignCompletedNote,
   cartAdvanced,
   cartPageReady,
+  cartStepUrl,
+  cartSurfaceReady,
+  coverPlaceholder,
+  isTransientLoadingLimitation,
   completionSupported,
   abandonsToHome,
   foreignEdition,
@@ -13,6 +17,7 @@ import {
   productLoadError,
   productPagePending,
   productShotDecision,
+  upstreamImageUrl,
   visiblePageText,
   isAgentLimitation,
   isUnlistedNavigation,
@@ -433,6 +438,29 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   assert.ok(resultPageIssues("The Count of Monte Cristo", ["No Image Available The Count of Monte Cristo hardcover Add to Cart ₹699"]).some((issue) => /No Image Available/.test(issue.observation)));
 });
 
+test("a Bookswagon cover GIF is the missing image, even when the alt is a normal title", () => {
+  const liveSrc = "/_next/image?url=%2Fapi%2Fcover%2F910%2F9781847943910.jpg&w=384&q=75&dpl=48861595d8019ddf63a07ae8f4277c74adcdc485";
+  const liveAlt = "Cover of Atomic Habits";
+  assert.equal(upstreamImageUrl(liveSrc), "https://www.bookswagon.com/api/cover/910/9781847943910.jpg");
+  assert.equal(coverPlaceholder(liveSrc, ""), false);
+  assert.equal(/no image available/i.test(liveAlt), false);
+  assert.equal(coverPlaceholder(liveSrc, "image/gif"), true);
+  assert.equal(coverPlaceholder(liveSrc, "image/jpeg"), false);
+  assert.equal(coverPlaceholder("/images/no-image.png", ""), true);
+  assert.equal(coverPlaceholder("/covers/noimage.jpg", ""), true);
+  const body = "193 titles found Atomic Habits 32% OFFAtomic HabitsJames Clear4.8₹339₹499 26% OFFAtomic HabitsJames Clear4.9₹1908₹2579";
+  const cards = ["32% OFFAtomic HabitsJames Clear4.8₹339₹499", "26% OFFAtomic HabitsJames Clear4.9₹1908₹2579", liveAlt];
+  assert.equal(/no image available/i.test(`${body}\n${cards.join("\n")}\n${liveAlt}`), false);
+  const seen = visiblePageText(body, [liveAlt], [liveAlt]);
+  const issues = resultPageIssues("Atomic Habits", cards, seen);
+  assert.ok(issues.some((issue) => issue.title === "A result has no product image"));
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const loading = { url, screenshotId: "S5", imagesReady: false, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  const settled = { url, screenshotId: "S6", imagesReady: true, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  placeIssues([loading, settled], 1, issues);
+  assert.ok(settled.resultIssues.some((issue) => /No Image Available/.test(issue.observation)));
+});
+
 test("settled Bookswagon cards report a cover placeholder that exists only as an image alt", () => {
   const body = "193 titles found Atomic Habits 32% OFFAtomic HabitsJames Clear4.8₹339₹499 26% OFFAtomic HabitsJames Clear4.9₹1908₹2579 മലയാളം 0.0₹199";
   const cards = [
@@ -466,6 +494,21 @@ test("a product page reloads once, and a failed load is a site finding rather th
   const home = "https://www.bookswagon.com/";
   assert.equal(productPagePending(book, "grey"), true);
   assert.equal(productPagePending(book, "Atomic Habits Add to Cart ₹1908"), false);
+  assert.equal(productPagePending(book, "Atomic Habits Out of Stock Notify Me ₹499"), false);
+  assert.equal(productPagePending(book, "Product Details Language: English ₹339"), false);
+  assert.equal(productPagePending(book, "₹339 paperback", "Atomic Habits"), false);
+  assert.equal(productPagePending("https://www.oyorooms.com/16064-hotel", ""), false);
+  assert.equal(productPagePending("https://www.oyorooms.com/product/16064-hotel", "Hotel ₹2000 Select room"), false);
+  assert.equal(productShotDecision({ url: "https://www.oyorooms.com/product/16064-hotel", text: "grey", stillLoading: true, reloaded: false }), "capture");
+  assert.equal(cartSurfaceReady("https://www.bookswagon.com/book/atomic-habits/1", "Added to cart successfully!", true), false);
+  assert.equal(cartSurfaceReady("https://www.bookswagon.com/cart", "Shopping Cart Atomic Habits Rs 1908 1 Proceed to Checkout", false), true);
+  assert.equal(
+    cartStepUrl("https://www.bookswagon.com/book/atomic-habits/9781847941831", "https://www.bookswagon.com/cart", "Shopping Cart"),
+    "https://www.bookswagon.com/cart",
+  );
+  assert.equal(isTransientLoadingLimitation("The search suggestion dropdown showed a loading spinner state briefly before results appeared."), true);
+  assert.equal(isTransientLoadingLimitation("The footer repeats the same links on every page."), false);
+  assert.equal(isTransientLoadingLimitation("The cart spinner never finished, so the item was not visible."), false);
   assert.equal(productPagePending(book, "We could not load this book"), false);
   assert.equal(productPagePending("https://www.bookswagon.com/search-books/atomic-habits", "grey"), false);
   assert.equal(productShotDecision({ url: book, text: "grey skeleton", stillLoading: false, reloaded: false }), "reload");

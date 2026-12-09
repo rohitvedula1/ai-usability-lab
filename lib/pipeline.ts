@@ -18,7 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -325,7 +325,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       limitations: [
         ...BASE_LIMITATIONS,
         ...bounded.notes,
-        ...evaluation.limitations.filter((item) => !isAgentLimitation(item)),
+        ...evaluation.limitations.filter((item) => !isAgentLimitation(item) && !isTransientLoadingLimitation(item)),
         ...(dropped > 0 ? [`${dropped} model finding(s) were dropped because they did not cite a real screenshot or they repeated a measured error.`] : []),
         ...(agentSide.length > 0
           ? [`${agentSide.length} model finding(s) were dropped because they described the test agent (a timeout, a repeated click, or a harness error) rather than the site.`]

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { settlePage } from "../lib/settle.ts";
+import { settleCart, settlePage } from "../lib/settle.ts";
 
 test("a skeleton screen is not captured as the result once listings render", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -57,6 +57,37 @@ test("a product url with no add-to-cart control stays unsettled", async () => {
     assert.equal(state.stillLoading, true);
     const text = await page.locator("body").innerText();
     assert.equal(/add to cart/i.test(text), false);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a spinning cart panel is not treated as ready until the item replaces the spinner", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><body>
+          <div class="spinner" aria-busy="true" style="width:48px;height:48px;background:#ccc"></div>
+          <p>Added to cart successfully!</p>
+          <script>
+            setTimeout(() => {
+              document.body.innerHTML = "<h1>Shopping Cart</h1><p>Atomic Habits Rs 1908 1 Proceed to Checkout</p>";
+            }, 900);
+          </script>
+        </body>`,
+      }),
+    );
+    await page.goto("https://www.bookswagon.com/cart");
+    const started = Date.now();
+    await settleCart(page, 3_000);
+    const elapsed = Date.now() - started;
+    const text = await page.locator("body").innerText();
+    assert.match(text, /Proceed to Checkout/);
+    assert.ok(elapsed >= 700, `returned while the spinner was still up (${elapsed}ms)`);
   } finally {
     await browser.close();
   }

@@ -3,7 +3,9 @@
 // the target site for navigation, and refuse payment / personal-data posts.
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
+import { coverPlaceholder, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
+import { sameSite } from "./site.ts";
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -305,6 +307,8 @@ export interface PageSnap {
   elements: ElementSnap[];
   /** Alt text and aria-labels from images. innerText does not include these. */
   imageAlts: string[];
+  /** Visible covers whose file is a placeholder even when the alt is a normal title. */
+  placeholderCovers: string[];
   /** The h1, used as the product title line. */
   productTitle: string;
   /** The Product Details block, which can sit below the first screen. */
@@ -377,10 +381,30 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .map((heading) => clean(heading.textContent))
       .filter((text) => text.length > 1)
       .slice(0, 25);
-    const imageAlts = Array.from(document.querySelectorAll("img"))
-      .map((img) => clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")))
-      .filter((alt) => alt.length > 2)
-      .slice(0, 40);
+    const imageNodes = Array.from(document.querySelectorAll("img")).map((img) => {
+      const rect = img.getBoundingClientRect();
+      const inView = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 24 && rect.height > 24;
+      return {
+        alt: clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")),
+        src: (() => {
+          const raw = img.currentSrc || img.getAttribute("src") || "";
+          try {
+            return decodeURIComponent(raw);
+          } catch {
+            return raw;
+          }
+        })(),
+        inView,
+      };
+    });
+    const imageAlts = imageNodes
+      .filter((img) => img.alt.length > 2)
+      .sort((a, b) => Number(b.inView) - Number(a.inView))
+      .map((img) => img.alt)
+      .slice(0, 80);
+    const coverImages = imageNodes
+      .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
+      .slice(0, 8);
     const productTitle = clean(document.querySelector("h1")?.textContent || "");
     let productDetails = "";
     for (const heading of Array.from(document.querySelectorAll("h2, h3, h4, strong"))) {
@@ -396,9 +420,46 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       imageAlts,
       productTitle,
       productDetails,
+      coverImages,
     };
   });
-  return { url: page.url(), ...data };
+  const placeholderCovers = await placeholderCoverLabels(page, data.coverImages);
+  const { coverImages: _covers, ...rest } = data;
+  return { url: page.url(), ...rest, placeholderCovers };
+}
+
+const coverTypes = new WeakMap<Page, Map<string, boolean>>();
+
+async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string }[]): Promise<string[]> {
+  const cache = coverTypes.get(page) || new Map<string, boolean>();
+  coverTypes.set(page, cache);
+  const labels: string[] = [];
+  await Promise.all(
+    covers.map(async (cover) => {
+      const upstream = upstreamImageUrl(cover.src, page.url());
+      if (!upstream || !sameSite(upstream, page.url())) return;
+      if (coverPlaceholder(cover.src, "", page.url()) || /no image available/i.test(cover.alt)) {
+        labels.push(cover.alt || "No Image Available");
+        return;
+      }
+      let missing = cache.get(upstream);
+      if (missing === undefined) {
+        missing = false;
+        try {
+          const host = new URL(upstream).hostname;
+          if (await hostIsPublic(host)) {
+            const response = await page.request.fetch(upstream, { method: "HEAD", timeout: 4_000 });
+            missing = coverPlaceholder(upstream, response.headers()["content-type"] || "", page.url());
+          }
+        } catch {
+          missing = false;
+        }
+        cache.set(upstream, missing);
+      }
+      if (missing) labels.push(cover.alt || "No Image Available");
+    }),
+  );
+  return labels;
 }
 
 export async function shoot(page: Page): Promise<Buffer> {

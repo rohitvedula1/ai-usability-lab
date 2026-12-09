@@ -11,6 +11,7 @@ import {
   completionSupported,
   cartAdvanced,
   cartPageReady,
+  cartStepUrl,
   isAgentProblem,
   isLoginPrompt,
   newSiteError,
@@ -31,7 +32,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { settlePage, type SettleState } from "./settle.ts";
+import { settleCart, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -158,18 +159,19 @@ export async function runUseCaseJourney(opts: {
     productStuck = false;
     lastSettle = await settlePage(page).catch(() => lastSettle);
     let probe = await snapshotPage(page).catch(() => null);
-    let decision = productShotDecision({ url: page.url(), text: pageText(probe), stillLoading: lastSettle.stillLoading, reloaded: false });
+    let decision = productShotDecision({ url: page.url(), text: pageText(probe), heading: probe?.productTitle, stillLoading: lastSettle.stillLoading, reloaded: false });
     if (decision === "reload") {
       await page.reload({ waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
       lastSettle = await settlePage(page).catch(() => lastSettle);
       probe = await snapshotPage(page).catch(() => probe);
-      decision = productShotDecision({ url: page.url(), text: pageText(probe), stillLoading: lastSettle.stillLoading, reloaded: true });
+      decision = productShotDecision({ url: page.url(), text: pageText(probe), heading: probe?.productTitle, stillLoading: lastSettle.stillLoading, reloaded: true });
     }
     if (decision === "skip-skeleton") {
       productStuck = true;
       return null;
     }
     if (decision === "capture-error") loadFailure = productLoadError(pageText(probe)) || "We could not load this book";
+    if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -436,6 +438,9 @@ export async function runUseCaseJourney(opts: {
         const beforeFingerprint = fingerprint;
         const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
         page = performed.page;
+        if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label)) {
+          await settleCart(page).catch(() => {});
+        }
         if (!performed.skipped) actionsDone += 1;
         const problem = performed.problem || performed.skipped;
         const shot = performed.meaningful || problem || performed.hardStop || performed.blocked
@@ -484,7 +489,7 @@ export async function runUseCaseJourney(opts: {
           opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
         rememberLinks(afterSnap.elements);
-        noteResults(visiblePageText(afterSnap.bodyText, afterSnap.imageAlts), afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
+        noteResults(visiblePageText(afterSnap.bodyText, afterSnap.imageAlts, afterSnap.placeholderCovers), afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
         if ((loadFailure && steps[steps.length - 1]?.screenshotId) || productStuck) {
           if (loadFailure && steps[steps.length - 1]?.screenshotId) {
             steps[steps.length - 1].resultIssues = [
@@ -535,7 +540,7 @@ export async function runUseCaseJourney(opts: {
           });
           notePlaceholders();
           const settled = await snapshotPage(page).catch(() => afterSnap);
-          noteResults(visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts), settled.elements.map((item) => item.name), lastSettle.imagesReady);
+          noteResults(visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers), settled.elements.map((item) => item.name), lastSettle.imagesReady);
           if (performed.suggestion.picked) {
             const picked = performed.suggestion.picked;
             searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;
@@ -617,7 +622,10 @@ export async function runUseCaseJourney(opts: {
         : "The journey ended before the expected outcome was confirmed.";
       status = "partial";
     }
-    return finish(opts.useCase.id, status, notes, steps, page.url(), evidenced);
+    const finalUrl = page.url();
+    const lastStep = steps[steps.length - 1];
+    if (lastStep) lastStep.url = cartStepUrl(lastStep.url, finalUrl, lastStep.target);
+    return finish(opts.useCase.id, status, notes, steps, finalUrl, evidenced);
   } finally {
     await safe.context.close().catch(() => {});
   }

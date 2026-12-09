@@ -390,10 +390,37 @@ export function productLoadError(text: string): string | null {
   return match ? match[0].replace(/\s+/g, " ").trim() : null;
 }
 
-/** innerText plus image alt and aria-label text. Placeholders often live only on the image. */
-export function visiblePageText(body: string, alts: readonly string[] = []): string {
+/** innerText plus image alt text, plus a line for covers whose pixels say "No Image Available". */
+export function visiblePageText(body: string, alts: readonly string[] = [], placeholders: readonly string[] = []): string {
   const extra = alts.map((alt) => alt.trim()).filter((alt) => alt.length > 2);
+  if (placeholders.length) extra.push("No Image Available");
   return extra.length ? `${body}\n${extra.join("\n")}` : body;
+}
+
+/** The file a Next.js image optimizer URL actually requests. */
+export function upstreamImageUrl(src: string, base = "https://www.bookswagon.com"): string | null {
+  try {
+    const url = new URL(src, base);
+    const inner = url.searchParams.get("url");
+    const target = inner ? new URL(inner, url.origin) : url;
+    if (!/^https?:$/.test(target.protocol)) return null;
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A result cover that is a placeholder. Filename patterns cover the usual
+ * names. Bookswagon's missing cover is a GIF served at `/api/cover/{n}/{isbn}.jpg`,
+ * then re-encoded by `/_next/image`, so the DOM alt stays "Cover of …" and the
+ * src does not contain "no-image". The GIF content type is the live signal.
+ */
+export function coverPlaceholder(src: string, contentType = "", base = "https://www.bookswagon.com"): boolean {
+  const upstream = upstreamImageUrl(src, base) || src;
+  const blob = `${src} ${upstream}`;
+  if (/no[-_ ]?image|noimage|no_image|image[-_ ]?not[-_ ]?available|placeholder|default[-_ ]?(?:image|cover|book)/i.test(blob)) return true;
+  return /image\/gif/i.test(contentType) && /\/api\/cover\/|\/cover\//i.test(upstream);
 }
 
 export function isProductUrl(url: string): boolean {
@@ -401,27 +428,57 @@ export function isProductUrl(url: string): boolean {
   return /\/book\b|\/product\b/i.test(path);
 }
 
+/** A hotel or stay page. These do not use Add to Cart, so they are not product skeletons. */
+export function isTravelListingUrl(url: string): boolean {
+  const path = (url.split("?")[0] || "").toLowerCase();
+  return /\/(hotel|hotels|listing|listings|stay|stays|rooms?|oyos?)\/|\/h\/\d|\d+-hotel\b/.test(path);
+}
+
 /**
- * A product URL that has not drawn an add-to-cart control or a load error.
- * A price in the site header is not enough; a grey product shell has neither button nor error.
+ * A shop product URL that has not drawn its real content. Out of stock,
+ * Notify Me, product details, or a title plus a price all count as loaded.
+ * A travel listing is never pending.
  */
-export function productPagePending(url: string, text: string): boolean {
-  if (!isProductUrl(url)) return false;
+export function productPagePending(url: string, text: string, heading = ""): boolean {
+  if (!isProductUrl(url) || isTravelListingUrl(url)) return false;
   if (productLoadError(text)) return false;
-  return !/add to cart|buy now|go to cart/i.test(text);
+  if (/\b(add to cart|buy now|go to cart|out of stock|notify me|sold out|currently unavailable)\b/i.test(text)) return false;
+  if (/\b(?:product|book) details\b/i.test(text)) return false;
+  const title = heading.trim();
+  const price = /(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d/.test(text);
+  if (title.length >= 3 && price) return false;
+  return true;
 }
 
 export type ProductShot = "capture" | "reload" | "capture-error" | "skip-skeleton";
 
 /** What to do with a product page before taking the step screenshot. One reload, then stop. */
-export function productShotDecision(input: { url: string; text: string; stillLoading: boolean; reloaded: boolean }): ProductShot {
-  if (!isProductUrl(input.url)) return "capture";
+export function productShotDecision(input: { url: string; text: string; heading?: string; stillLoading: boolean; reloaded: boolean }): ProductShot {
+  if (!isProductUrl(input.url) || isTravelListingUrl(input.url)) return "capture";
   const error = productLoadError(input.text);
-  const pending = input.stillLoading || productPagePending(input.url, input.text);
+  const pending = input.stillLoading || productPagePending(input.url, input.text, input.heading || "");
   if ((error || pending) && !input.reloaded) return "reload";
   if (error) return "capture-error";
   if (pending) return "skip-skeleton";
   return "capture";
+}
+
+/** The cart panel or page is showing an item, not a spinner. */
+export function cartSurfaceReady(url: string, text: string, spinning: boolean): boolean {
+  if (spinning) return false;
+  return cartPageReady(text, url);
+}
+
+/** A model limitation about a spinner or skeleton that cleared. A loader that never finished stays. */
+export function isTransientLoadingLimitation(text: string): boolean {
+  if (/still (?:showing|spinning|loading)|after the wait|never (?:loaded|cleared|finished)|did not (?:load|finish)|didn't (?:load|finish)/i.test(text)) return false;
+  return /\b(spinner|skeleton|shimmer|loading (?:state|indicator|spinner))\b/i.test(text);
+}
+
+/** When the cart click's step was recorded before the browser finished opening /cart. */
+export function cartStepUrl(stepUrl: string, finalUrl: string, target: string): string {
+  if (/\/cart\b/i.test(finalUrl) && /\bcart\b/i.test(target) && !/\/cart\b/i.test(stepUrl)) return finalUrl;
+  return stepUrl;
 }
 
 export function productFailureNote(query: string, error: string | null): string {

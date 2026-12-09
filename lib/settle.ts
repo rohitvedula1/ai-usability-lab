@@ -2,7 +2,7 @@
 // completed check both use this, so a two-second skeleton is not the evidence.
 
 import type { Page } from "playwright";
-import { productPagePending, resultsVisible } from "./evidence.ts";
+import { cartSurfaceReady, productPagePending, resultsVisible } from "./evidence.ts";
 
 export interface SettleState {
   settled: boolean;
@@ -22,7 +22,7 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
   let stableSince = 0;
   let last = await probe(page);
   while (Date.now() - started < maxMs) {
-    const loading = isLoading(last) || productPagePending(page.url(), last.text);
+    const loading = isLoading(last) || productPagePending(page.url(), last.text, last.heading);
     if (!loading && last.textLength > 40 && last.textLength === previous) {
       stable += 1;
       if (stable === 2) stableSince = Date.now();
@@ -40,7 +40,7 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
     await page.waitForTimeout(Math.min(450, remaining));
     last = await probe(page);
   }
-  const loading = isLoading(last) || productPagePending(page.url(), last.text);
+  const loading = isLoading(last) || productPagePending(page.url(), last.text, last.heading);
   return { settled: !loading, stillLoading: loading, textLength: last.textLength, imagesReady: last.imagesPending === 0 };
 }
 
@@ -48,7 +48,7 @@ function isLoading(state: { skeletonCount: number; text: string }): boolean {
   return state.skeletonCount >= 2 && !resultsVisible(state.text);
 }
 
-async function probe(page: Page): Promise<{ skeletonCount: number; text: string; textLength: number; imagesPending: number }> {
+async function probe(page: Page): Promise<{ skeletonCount: number; text: string; textLength: number; imagesPending: number; heading: string }> {
   const data = await page.evaluate(() => {
     const visible = (el: Element) => {
       const style = getComputedStyle(el);
@@ -68,8 +68,10 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
     for (const img of Array.from(document.images)) {
       const rect = img.getBoundingClientRect();
       const inView = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 24 && rect.height > 24;
-      if (!inView || !img.getAttribute("src")) continue;
-      if (!img.complete) imagesPending += 1;
+      if (!inView) continue;
+      const src = img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || "";
+      if (!src && !img.getAttribute("srcset")) continue;
+      if (!img.complete || img.naturalWidth === 0) imagesPending += 1;
     }
     let skeletonCount = 0;
     for (const el of document.querySelectorAll(selector)) {
@@ -79,7 +81,32 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
       skeletonCount += 1;
     }
     const text = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 8000);
-    return { skeletonCount, text, imagesPending };
+    const heading = (document.querySelector("h1")?.textContent || "").replace(/\s+/g, " ").trim();
+    return { skeletonCount, text, imagesPending, heading };
   });
   return { ...data, textLength: data.text.length };
+}
+
+/** Wait out a cart drawer spinner so the screenshot shows the item, not the spin. */
+export async function settleCart(page: Page, maxMs = 8_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    const state = await page
+      .evaluate(() => {
+        const visible = (el: Element) => {
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
+          const rect = (el as HTMLElement).getBoundingClientRect();
+          return rect.width > 10 && rect.height > 10 && rect.bottom > 0 && rect.top < window.innerHeight;
+        };
+        const spinning = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some(visible);
+        const text = (document.body?.innerText || "").replace(/\s+/g, " ");
+        return { spinning, text, url: location.href };
+      })
+      .catch(() => null);
+    if (state && cartSurfaceReady(state.url, state.text, state.spinning)) return;
+    const remaining = maxMs - (Date.now() - started);
+    if (remaining <= 0) break;
+    await page.waitForTimeout(Math.min(350, remaining));
+  }
 }
