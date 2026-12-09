@@ -52,27 +52,52 @@ export function suggestionRows(candidates: readonly SuggestionCandidate[], query
   });
 }
 
-/** Index of the suggestion a person would pick for this query, or -1. */
+function normSuggestion(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/**
+ * Prefer the suggestion that is the typed query. A row that adds words
+ * ("barnes") is not selected when the query itself is a match. A comma-separated
+ * place ("Bangalore, Karnataka, India") is still selected.
+ */
 export function pickSuggestion(options: readonly string[], query: string): number {
-  const wanted = query.trim().toLowerCase();
+  const wanted = normSuggestion(query);
   if (!wanted) return -1;
-  let best = -1;
-  let bestScore = 0;
+  let exact = -1;
+  let place = -1;
+  let placeExtra = Number.POSITIVE_INFINITY;
+  let loose = -1;
+  let looseScore = 0;
   options.forEach((option, index) => {
-    const text = option.trim().toLowerCase();
+    const text = normSuggestion(option);
     if (!text || text.length > 120) return;
-    let score = 0;
-    if (text === wanted) score = 100;
-    else if (text.startsWith(wanted)) score = 80;
-    else if (text.includes(wanted)) score = 60;
-    else return;
-    if (text.length <= 40) score += 5;
-    if (score > bestScore) {
-      bestScore = score;
-      best = index;
+    if (text === wanted) {
+      exact = index;
+      return;
+    }
+    if (text.startsWith(`${wanted} `)) {
+      const rest = option.slice(option.toLowerCase().indexOf(wanted) + wanted.length);
+      const placeLike = /,/.test(option) && !/\b(barnes|noble|paperback|hardcover|edition|exp)\b/i.test(option);
+      if (placeLike && rest.trim().length < placeExtra) {
+        place = index;
+        placeExtra = rest.trim().length;
+      }
+      return;
+    }
+    if (text.includes(wanted)) {
+      const score = 60 - Math.min(20, text.length / 10);
+      if (score > looseScore) {
+        looseScore = score;
+        loose = index;
+      }
     }
   });
-  return best;
+  if (exact >= 0) return exact;
+  if (place >= 0) return place;
+  const extended = options.some((option) => normSuggestion(option).startsWith(`${wanted} `));
+  if (extended) return -1;
+  return loose;
 }
 
 export function isSearchSubmit(action: { type: string; key?: string }, name: string): boolean {

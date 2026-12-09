@@ -9,8 +9,12 @@ import { TokenBudgetError } from "./config.ts";
 import {
   alignCompletedNote,
   completionSupported,
+  cartAdvanced,
   isAgentProblem,
+  isLoginPrompt,
   newSiteError,
+  isUnlistedNavigation,
+  normalizeAuditUrl,
   pageStop,
   PLACEHOLDERS_REMAINED,
   resultClickRejection,
@@ -26,6 +30,7 @@ import { sameSite } from "./site.ts";
 import {
   classifyPage,
   dismissOverlays,
+  dismissSignIn,
   gotoWithRetry,
   humanPause,
   newSafeContext,
@@ -133,7 +138,7 @@ export async function runUseCaseJourney(opts: {
     steps.push({ index: steps.length + 1, ...step });
   };
 
-  let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0 };
+  let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
     lastSettle = await settlePage(page).catch(() => lastSettle);
@@ -178,6 +183,11 @@ export async function runUseCaseJourney(opts: {
 
     const startSnap = snap;
     const tried: TriedAction[] = [];
+    const seenUrls = new Set<string>();
+    const rememberLinks = (links: { href?: string }[]) => {
+      for (const link of links) if (link.href && link.href.startsWith("http")) seenUrls.add(normalizeAuditUrl(link.href));
+    };
+    rememberLinks(snap.elements);
     const recentKeys: string[] = [];
     const deadLabels = new Set<string>();
     let holdSearch = false;
@@ -185,12 +195,15 @@ export async function runUseCaseJourney(opts: {
     let seenCount: { n: string; noun: string } | null = null;
     const seenIssues = new Set<string>();
     const languageRejects = new Map<string, number>();
-    const noteResults = (text: string, cards: readonly string[]) => {
+    const noteResults = (text: string, cards: readonly string[], imagesReady: boolean) => {
       const count = resultCount(text);
       if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
       const step = steps[steps.length - 1];
-      if (!step?.screenshotId || !count) return;
-      for (const issue of resultPageIssues(searchedFor, cards)) {
+      const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
+      if (!step?.screenshotId || (!count && !product)) return;
+      const sources = product ? [text.slice(0, 1500), ...cards] : cards;
+      for (const issue of resultPageIssues(searchedFor, sources)) {
+        if (!imagesReady && /image/i.test(issue.title)) continue;
         if (seenIssues.has(issue.title)) continue;
         seenIssues.add(issue.title);
         step.resultIssues = [...(step.resultIssues || []), issue];
@@ -307,6 +320,13 @@ export async function runUseCaseJourney(opts: {
         const key = actionKey({ type: action.type, targetId: action.targetId, text: action.text, label: element?.name });
         const fingerprint = pageFingerprint(snap);
         const labelKey = (element?.name || "").trim().toLowerCase();
+        rememberLinks(snap.elements);
+        let offPage: string | null = null;
+        if (action.type === "navigate" && action.url) {
+          if (isUnlistedNavigation(action.url, [...seenUrls])) {
+            offPage = "That address was not a link on the page. Click a visible result instead of typing a product URL.";
+          }
+        }
         let language: string | null = null;
         if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
           const own = await page
@@ -333,7 +353,7 @@ export async function runUseCaseJourney(opts: {
         const rejection =
           action.type === "scroll" || action.type === "wait"
             ? null
-            : language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
+            : offPage || language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
           stuck = `${rejection} Skipped ${action.type} on “${element?.name || action.targetId || "that control"}”.`;
@@ -375,8 +395,14 @@ export async function runUseCaseJourney(opts: {
         });
         notePlaceholders();
         const afterSnap = await snapshotPage(page).catch(() => snap);
-        const siteError = newSiteError(snap.bodyText, afterSnap.bodyText);
-        if (siteError && !agentIssue) {
+        if (action.type === "click") await dismissSignIn(page).catch(() => {});
+        const wishlist = /wishlist|add to wishlist|favourite|favorite/i.test(performed.label);
+        const loginWall = isLoginPrompt(afterSnap.bodyText) && !isLoginPrompt(snap.bodyText);
+        const siteError = loginWall ? null : newSiteError(snap.bodyText, afterSnap.bodyText);
+        if (wishlist && loginWall) {
+          steps[steps.length - 1].agentIssue = true;
+          steps[steps.length - 1].problem = "The click hit a wishlist control and opened sign-in. That is the test choosing the wrong control, not a site defect.";
+        } else if (siteError && !agentIssue) {
           steps[steps.length - 1].siteError = siteError;
           if (performed.label) deadLabels.add(performed.label.trim().toLowerCase());
           stuck = `The page showed “${siteError}”. Do not press Search and do not click “${performed.label}” again. Type the place into the main search field and choose a suggestion.`;
@@ -399,7 +425,8 @@ export async function runUseCaseJourney(opts: {
           opts.useCase.expected_outcome = updated.expected_outcome || opts.useCase.expected_outcome;
           opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
-        noteResults(afterSnap.bodyText, afterSnap.elements.map((item) => item.name));
+        rememberLinks(afterSnap.elements);
+        noteResults(afterSnap.bodyText, afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
         if (performed.suggestion) {
           const sugLabel =
           performed.suggestion.picked
@@ -484,6 +511,10 @@ export async function runUseCaseJourney(opts: {
       ...taskEvidence(opts.useCase),
       stillLoading: lastSettle.stillLoading,
     });
+    if (status !== "completed" && taskKind(taskEvidence(opts.useCase)) === "cart" && cartAdvanced(startSnap.bodyText, endSnap.bodyText)) {
+      status = "completed";
+      evidenced = true;
+    }
     if (status === "completed") {
       finishNote(endSnap.bodyText, endSnap.title, page.url(), evidenced, lastSettle.stillLoading);
       evidenced = status === "completed";

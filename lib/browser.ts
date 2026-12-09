@@ -238,6 +238,19 @@ function dismissInDocument(): string {
   return "";
 }
 
+/** Close a guest sign-in dialog so the journey can continue. Returns true when one was open. */
+export async function dismissSignIn(page: Page): Promise<boolean> {
+  const open = await page.getByText(/welcome back|continue with otp|sign in with google|sign in with email/i).first().isVisible().catch(() => false);
+  if (!open) return false;
+  const close = page.locator("button[aria-label*='close' i], [aria-label='Close'], button").filter({ hasText: /^[×✕xX]$/ }).first();
+  if (await close.isVisible({ timeout: 400 }).catch(() => false)) {
+    await close.click({ timeout: 1500 }).catch(() => {});
+  } else {
+    await page.keyboard.press("Escape").catch(() => {});
+  }
+  return true;
+}
+
 export async function dismissOverlays(page: Page): Promise<string[]> {
   const notes: string[] = [];
   const clickSelector = async (selector: string) => {

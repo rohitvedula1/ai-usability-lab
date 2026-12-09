@@ -6,6 +6,7 @@ import {
   cartAdvanced,
   completionSupported,
   isAgentLimitation,
+  isUnlistedNavigation,
   isAgentProblem,
   isAgentSideFinding,
   isGenericFinding,
@@ -336,6 +337,22 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   assert.equal(isSearchField({ name: "Email", type: "email" }), false);
   assert.equal(pickSuggestion(["Delhi", "Mumbai, Maharashtra", "Mumbai Airport"], "Mumbai"), 1);
   assert.equal(pickSuggestion(["Goa", "Bengaluru"], "Mumbai"), -1);
+  assert.equal(
+    pickSuggestion(["the count of monte cristo barnes", "The Count of Monte Cristo"], "The Count of Monte Cristo"),
+    1,
+  );
+  assert.equal(pickSuggestion(["the count of monte cristo barnes"], "The Count of Monte Cristo"), -1);
+  assert.equal(cartAdvanced("Search results", "Added to cart successfully! Go to Cart"), true);
+  assert.equal(
+    specificResultNote("Added to cart successfully! Go to Cart 1", "The Count of Monte Cristo", "The Count of Monte Cristo"),
+    "Added The Count of Monte Cristo to the cart. The cart shows 1 item.",
+  );
+  assert.equal(newSiteError("Results", "Welcome Back! Please enter your details to continue Phone number Continue with OTP"), null);
+  assert.equal(isAgentLimitation("Agent repetition during search interactions."), true);
+  assert.equal(isUnlistedNavigation("https://www.bookswagon.com/book/count-monte-cristo/9781435137660", ["https://www.bookswagon.com/search-books/the-count-of-monte-cristo"]), true);
+  const stock = ["Out of Stock The Count of Monte Cristo ₹573", "Out of Stock The Count of Monte Cristo ₹482", "Out of Stock The Count of Monte Cristo ₹300", "Out of Stock The Count of Monte Cristo ₹210"];
+  assert.ok(resultPageIssues("The Count of Monte Cristo", stock).some((issue) => issue.title.includes("out of stock")));
+  assert.ok(resultPageIssues("The Count of Monte Cristo", ["No Image Available The Count of Monte Cristo hardcover Add to Cart ₹699"]).some((issue) => /No Image Available/.test(issue.observation)));
 });
 
 test("a loading-dropdown screenshot cannot support a finding that the list never opened", () => {

@@ -8,6 +8,8 @@ export interface SettleState {
   settled: boolean;
   stillLoading: boolean;
   textLength: number;
+  /** False when cover images in the viewport were still loading. */
+  imagesReady: boolean;
 }
 
 const MAX_WAIT_MS = 12_000;
@@ -17,14 +19,20 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
   await page.waitForLoadState("networkidle", { timeout: Math.min(2_500, maxMs) }).catch(() => {});
   let previous = -1;
   let stable = 0;
+  let stableSince = 0;
   let last = await probe(page);
   while (Date.now() - started < maxMs) {
     const loading = isLoading(last);
     if (!loading && last.textLength > 40 && last.textLength === previous) {
       stable += 1;
-      if (stable >= 2) return { settled: true, stillLoading: false, textLength: last.textLength };
+      if (stable === 2) stableSince = Date.now();
+      const imagesWaited = stableSince > 0 && Date.now() - stableSince > 4_000;
+      if (stable >= 2 && (last.imagesPending === 0 || imagesWaited)) {
+        return { settled: true, stillLoading: false, textLength: last.textLength, imagesReady: last.imagesPending === 0 };
+      }
     } else {
       stable = 0;
+      stableSince = 0;
     }
     previous = last.textLength;
     const remaining = maxMs - (Date.now() - started);
@@ -33,14 +41,14 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
     last = await probe(page);
   }
   const loading = isLoading(last);
-  return { settled: !loading, stillLoading: loading, textLength: last.textLength };
+  return { settled: !loading, stillLoading: loading, textLength: last.textLength, imagesReady: last.imagesPending === 0 };
 }
 
 function isLoading(state: { skeletonCount: number; text: string }): boolean {
   return state.skeletonCount >= 2 && !resultsVisible(state.text);
 }
 
-async function probe(page: Page): Promise<{ skeletonCount: number; text: string; textLength: number }> {
+async function probe(page: Page): Promise<{ skeletonCount: number; text: string; textLength: number; imagesPending: number }> {
   const data = await page.evaluate(() => {
     const visible = (el: Element) => {
       const style = getComputedStyle(el);
@@ -56,6 +64,13 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
       "[class*='spinner' i]",
       "[class*='skel' i]",
     ].join(",");
+    let imagesPending = 0;
+    for (const img of Array.from(document.images)) {
+      const rect = img.getBoundingClientRect();
+      const inView = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 24 && rect.height > 24;
+      if (!inView || !img.getAttribute("src")) continue;
+      if (!img.complete) imagesPending += 1;
+    }
     let skeletonCount = 0;
     for (const el of document.querySelectorAll(selector)) {
       if (!visible(el)) continue;
@@ -64,7 +79,7 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
       skeletonCount += 1;
     }
     const text = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 8000);
-    return { skeletonCount, text };
+    return { skeletonCount, text, imagesPending };
   });
   return { ...data, textLength: data.text.length };
 }

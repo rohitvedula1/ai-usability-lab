@@ -1,17 +1,25 @@
 // Pure checks shared by the journey and the report. Agent mistakes must not
 // become site findings, and "completed" needs a page that actually moved on.
 
+/** A sign-in dialog a guest can close. It is not a defect in the task. */
+export function isLoginPrompt(text: string): boolean {
+  return /welcome back|continue with otp|sign in with google|sign in with email|please enter your details to continue|phone number/i.test(text);
+}
+
 /** A short validation or error sentence that appeared on the page, such as "Please select a destination from the list". */
 export function visibleSiteError(text: string): string | null {
+  if (isLoginPrompt(text)) return null;
   const match = text.match(/please (?:select|choose|enter|pick) [^.\n]{0,90}/i);
   if (!match) return null;
   const phrase = match[0].replace(/\s+/g, " ").trim();
   if (phrase.length < 12 || phrase.length > 110) return null;
+  if (isLoginPrompt(phrase)) return null;
   return phrase;
 }
 
 /** The error only counts when this action introduced it. */
 export function newSiteError(before: string, after: string): string | null {
+  if (isLoginPrompt(after) && !isLoginPrompt(before)) return null;
   const error = visibleSiteError(after);
   if (!error) return null;
   if (before.toLowerCase().includes(error.toLowerCase())) return null;
@@ -27,7 +35,7 @@ export function isAgentProblem(message: string | null | undefined): boolean {
 
 /** A limitation written about the test agent, not about the site. */
 export function isAgentLimitation(text: string): boolean {
-  return /test agent|the agent |our agent|agent encountered|agent limitation|trying to filter|harness|automation|could not click|failed to click/i.test(text);
+  return /\bagents?\b|\bharness\b|\brepetition\b|automation|test agent|trying to filter|could not click|failed to click/i.test(text);
 }
 
 export function isAgentSideFinding(parts: { title: string; observation: string; why_it_matters?: string }): boolean {
@@ -35,6 +43,12 @@ export function isAgentSideFinding(parts: { title: string; observation: string; 
   return /click timeout|timeout on|stale (target|element|node)|locator\.|playwright|step redundancy|search loop|repeated (click|action|attempt)|agent (repeated|clicked|looped|failed)|automation (error|timeout)|test (harness|agent)|our (browser|automation)|element is not (stable|attached)/i.test(
     blob,
   );
+}
+
+/** True when this URL was not among the links the page actually showed. */
+export function isUnlistedNavigation(url: string, seen: readonly string[]): boolean {
+  const target = normalizeAuditUrl(url);
+  return !seen.some((href) => normalizeAuditUrl(href) === target);
 }
 
 export function normalizeAuditUrl(raw: string): string {
@@ -95,10 +109,11 @@ export function taskKind(parts: { title?: string; scenario?: string; hints?: rea
   return "other";
 }
 
-/** The cart grew, or the page says the item was added. */
+/** The cart grew, a success toast appeared, or the button changed to Go to Cart. */
 export function cartAdvanced(startText: string, endText: string): boolean {
-  const confirm = /\b(added to (?:your )?(?:cart|bag|basket)|item added|moved to (?:your )?(?:cart|bag|basket))\b/i;
+  const confirm = /\b(added to (?:your )?(?:cart|bag|basket)(?: successfully)?|item added|moved to (?:your )?(?:cart|bag|basket))\b/i;
   if (confirm.test(endText) && !confirm.test(startText)) return true;
+  if (/\bgo to cart\b/i.test(endText) && !/\bgo to cart\b/i.test(startText)) return true;
   const before = cartCount(startText);
   const after = cartCount(endText);
   if (after !== null && after > 0 && (before === null || after > before)) return true;
@@ -124,6 +139,7 @@ function cartCount(text: string): number | null {
   const patterns = [
     /\b(?:cart|bag|basket)\s*(?:\(|:)?\s*(\d+)\b/i,
     /\b(\d+)\s+items?\s+in\s+(?:your\s+)?(?:cart|bag|basket)\b/i,
+    /\b(\d+)\b[^.]{0,24}\bgo to cart\b/i,
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
@@ -321,6 +337,14 @@ export function resultPageIssues(query: string, cards: readonly string[]): Resul
       severity: 2,
     });
   }
+  const unavailable = priced.filter((card) => /out of stock/i.test(card));
+  if (priced.length >= 2 && unavailable.length / priced.length >= 0.75) {
+    issues.push({
+      title: "Most results are out of stock",
+      observation: `${unavailable.length} of ${priced.length} result cards for “${name}” say Out of Stock.`,
+      severity: 3,
+    });
+  }
   if (/[A-Za-z]{3}/.test(query) && !isOtherLanguage(query)) {
     const langs = [...new Set(priced.flatMap((card) => languagesIn(card)))];
     if (langs.length) {
@@ -349,15 +373,18 @@ export function pageStop(text: string, url: string, startText = ""): PageStop {
 }
 
 function cleanPlace(raw: string): string | null {
+  const stop = /^(starting|upto|up|off|save|hotels?|oyos?|search|price|prices|rating|ratings|room|rooms|guest|guests|adults?|nights?)$/i;
+  const small = /^(the|a|an|of|and)$/i;
   const words: string[] = [];
   for (const word of raw.replace(/[@₹$€£].*$/, "").trim().split(/\s+/)) {
-    if (!word || NOT_A_PLACE.test(word) || /^\d/.test(word)) break;
+    if (!word || /^\d/.test(word) || stop.test(word)) break;
+    if (small.test(word) && words.length >= 6) break;
     words.push(word);
-    if (words.length >= 3) break;
+    if (words.filter((item) => !small.test(item)).length >= 6) break;
   }
   if (!words.length) return null;
   const place = words.join(" ");
-  if (place.length < 2 || place.length > 40) return null;
+  if (place.length < 2 || place.length > 60) return null;
   return place;
 }
 
@@ -390,6 +417,11 @@ export function specificResultNote(
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
   const listed = count ? ` The search listed ${count.n} ${count.noun}.` : "";
+  if (/added to cart successfully|\bgo to cart\b/i.test(sample)) {
+    const items = cartCount(sample);
+    const shown = items !== null ? ` The cart shows ${items} item${items === 1 ? "" : "s"}.` : "";
+    return `Added ${place || "the item"} to the cart.${shown}`;
+  }
   if (page === "cart") return `The cart contains ${place || "the item"}.${listed}`.replace("..", ".");
   if (page === "product") return `Opened the ${place || "matching"} product page.${listed}`.replace("..", ".");
   if (place && count) return `${place} results loaded with ${joinAnd([`${count.n} ${count.noun}`, ...extras])}.`;

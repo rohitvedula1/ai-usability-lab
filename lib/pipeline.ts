@@ -18,7 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, isAgentLimitation, isAgentSideFinding, isGenericFinding, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { adjustedConfidence, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -449,8 +449,9 @@ function measuredFindings(
           confidence: "high",
         });
       }
-      if (step.siteError && step.screenshotId && useCase && !step.agentIssue) {
+      if (step.siteError && step.screenshotId && useCase && !step.agentIssue && !isLoginPrompt(step.siteError)) {
         const personaName = personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona";
+        const asksForList = /select a destination|from the list/i.test(step.siteError);
         findings.push({
           title: `The page said “${step.siteError}”`,
           persona_id: useCase.persona_id,
@@ -460,8 +461,12 @@ function measuredFindings(
           evidence_type: "observed",
           observation: `After ${step.action} on “${step.target}”, the page showed “${step.siteError}”. That text is in the screenshot.`,
           heuristic: NNG_HEURISTICS[0],
-          why_it_matters: `${personaName} hit this message while trying to ${useCase.title || "complete the task"}. The control they used did not commit the choice the message asks for.`,
-          recommendation: "Make the control that was used apply the choice, or show how to pick from the list before continuing.",
+          why_it_matters: asksForList
+            ? `${personaName} hit “${step.siteError}” while trying to ${useCase.title || "complete the task"}. The control they used did not commit the choice the message asks for.`
+            : `${personaName} saw “${step.siteError}” while trying to ${useCase.title || "complete the task"}.`,
+          recommendation: asksForList
+            ? "Make the control that was used apply the choice, or show how to pick from the list before continuing."
+            : `Make “${step.siteError}” unnecessary for this task, or show a guest path that continues without it.`,
           severity: 3,
           confidence: "high",
         });
