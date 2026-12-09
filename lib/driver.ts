@@ -74,7 +74,7 @@ function journeyGuidance(ctx: DriverContext): string {
     successCriteria: ctx.useCase.success_criteria,
   });
   if (kind === "cart") {
-    return "This task ends in the cart, not on the search page. Type the query into the main search box, open one result that matches it, add that item to the cart, and stop when the cart shows it. Do not go to checkout or payment. Do not click a city or category shortcut first.";
+    return "This task ends in the cart. The first action is typing the subject into the search box. Do not open a homepage trending or featured item before that search. Then open one result that matches the query, add it to the cart, and stop when the cart shows it. Do not go to checkout or payment.";
   }
   if (kind === "details") {
     return "This task ends on a listing or product page, not on the search results. Type the query into the main search box, open one matching result, and stop when its price, rooms, or description are visible. Do not enter personal details or payment. Do not click a city shortcut first.";

@@ -18,7 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, isAgentLimitation, isAgentSideFinding, isGenericFinding, isLoginPrompt, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -262,7 +262,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const findings = [...measured, ...modelFindings]
       .map((finding) => ({
         ...finding,
-        severity: Math.min(5, Math.max(1, Math.round(finding.severity))),
+        severity: adjustedCoverSeverity({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }),
         confidence: adjustedConfidence(finding),
       }))
       .sort((a, b) => b.severity - a.severity)

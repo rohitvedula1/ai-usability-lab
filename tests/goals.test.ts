@@ -81,6 +81,21 @@ test("a trending book is kept as the subject, and a typed query replaces a match
     "Atomic Habits",
   );
   assert.equal(named.title, "Find and add Atomic Habits to the cart");
+  const midnight = applyTypedQuery(
+    {
+      title: "Add a trending book to the cart",
+      scenario: "Aarav notices a trending book on the homepage.",
+      success_criteria: "The cart contains trending book.",
+      expected_outcome: "The selected trending book is added.",
+      task_hints: ["find a trending book"],
+    },
+    "The Midnight Library",
+  );
+  assert.equal(midnight.title, "Add The Midnight Library to the cart");
+  assert.equal(midnight.scenario, "Aarav notices The Midnight Library on the homepage.");
+  assert.equal(midnight.success_criteria, "The cart contains The Midnight Library.");
+  assert.equal(midnight.expected_outcome, "The Midnight Library is added.");
+  assert.equal(midnight.task_hints?.[0], "find The Midnight Library");
   assert.equal(named.success_criteria, "The cart contains Atomic Habits.");
   assert.equal(named.expected_outcome, "The cart shows Atomic Habits.");
   assert.match((named.task_hints || []).join(" "), /Atomic Habits/);

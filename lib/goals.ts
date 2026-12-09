@@ -39,6 +39,10 @@ function trimSubject(value: string): string {
   return value.replace(/\b(and add[\s\S]*|to the cart[\s\S]*|using [\s\S]*|from the homepage[\s\S]*)$/i, "").replace(/^(a|an)\s+/i, "").trim();
 }
 
+export function dropDoubleArticle(value: string): string {
+  return value.replace(/\b(?:the|a|an)\s+(?:selected|chosen)\s+(?=the\b)/gi, "").replace(/\b(a|an)\s+(the|a|an)\b/gi, "$2");
+}
+
 function isGenericSubject(value: string): boolean {
   return /^(a |an )?(matching item|matching product|item|product|book)$/i.test(value.trim());
 }
@@ -49,8 +53,8 @@ export function applyTypedQuery<U extends { title: string; scenario?: string; su
   const current = goalSubject(useCase);
   const generic = isGenericSubject(current) || /^trending\b/i.test(current);
   if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
-  const pattern = new RegExp(current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
-  const swap = (value: string | undefined) => (value || "").replace(pattern, subject);
+  const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
+  const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
   return {
     ...useCase,
     title: swap(useCase.title),
@@ -89,13 +93,15 @@ function asCart<U extends GoalFields>(useCase: U): U {
   const subject = goalSubject(useCase);
   return {
     ...useCase,
-    title: `Find and add ${subject} to the cart`,
-    scenario: useCase.scenario
-      ? `${useCase.scenario.replace(/\s+$/, "").replace(/\.$/, "")}. The goal is to find ${subject} and add it to the cart, before checkout.`
-      : `Find ${subject} and add it to the cart.`,
-    success_criteria: `The cart contains ${subject}.`,
-    expected_outcome: `The cart shows ${subject}, before checkout.`,
-    task_hints: [`search for ${subject}`, "open the result in the same language as the query", "add it to the cart"],
+    title: dropDoubleArticle(`Find and add ${subject} to the cart`),
+    scenario: dropDoubleArticle(
+      useCase.scenario
+        ? `${useCase.scenario.replace(/\s+$/, "").replace(/\.$/, "")}. The goal is to find ${subject} and add it to the cart, before checkout.`
+        : `Find ${subject} and add it to the cart.`,
+    ),
+    success_criteria: dropDoubleArticle(`The cart contains ${subject}.`),
+    expected_outcome: dropDoubleArticle(`The cart shows ${subject}, before checkout.`),
+    task_hints: [`search for ${subject}`, "open the result in the same language as the query", "add it to the cart"].map(dropDoubleArticle),
   };
 }
 

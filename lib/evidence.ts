@@ -121,13 +121,16 @@ export function cartAdvanced(startText: string, endText: string): boolean {
   return inCart.test(endText) && !inCart.test(startText);
 }
 
-/** A cart URL that lists an item with a quantity and a price. */
+/** A cart page that lists an item. Bookswagon uses a bare "1" stepper, not the word "qty". */
 export function cartPageReady(text: string, url: string): boolean {
   const onCart = /\/cart\b/i.test(url) || /\bshopping cart\b/i.test(text);
   if (!onCart) return false;
-  const qty = /\b(?:qty|quantity)\s*:?\s*[1-9]\d*\b/i.test(text);
   const price = /(?:[₹$€£]\s?|\bRs\.?\s?)\d/.test(text);
-  return qty && price;
+  if (!price) return false;
+  if (/\b(?:qty|quantity)\s*:?\s*[1-9]\d*\b/i.test(text)) return true;
+  if (/\b(remove|proceed to checkout)\b/i.test(text)) return true;
+  if (cartCount(text) !== null) return true;
+  return /(?:[₹$€£]\s?|\bRs\.?\s?)\d[\d,]*\s+[1-9]\b/.test(text);
 }
 
 /** A product or listing page, not a results grid that merely has prices. */
@@ -142,6 +145,15 @@ function onResultsGrid(text: string, url: string): boolean {
   const many = count !== null && Number(count.n.replace(/,/g, "")) >= 5;
   if (/\/search\b|[?&](?:q|query|search|location)=/i.test(url) && many) return true;
   return many && !/\b(add to cart|add to bag|book now|select room)\b/i.test(text);
+}
+
+function itemQuantity(text: string): number | null {
+  const labeled = text.match(/\b(?:qty|quantity)\s*:?\s*([1-9]\d*)\b/i);
+  if (labeled) return Number(labeled[1]);
+  const counted = cartCount(text);
+  if (counted !== null) return counted;
+  const afterPrice = text.match(/(?:[₹$€£]\s?|\bRs\.?\s?)\d[\d,]*\s+([1-9])\b/);
+  return afterPrice ? Number(afterPrice[1]) : null;
 }
 
 function cartCount(text: string): number | null {
@@ -338,8 +350,8 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   if (/no image available/i.test(pageText) || priced.some((card) => /no image available/i.test(card))) {
     issues.push({
       title: "A result has no product image",
-      observation: `A result card for “${name}” says “No Image Available”, so that item cannot be identified from its picture.`,
-      severity: 3,
+      observation: `A result card for “${name}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`,
+      severity: 2,
     });
   }
   if (priced.some((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card))) {
@@ -363,7 +375,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
       const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0);
       issues.push({
         title: "Results include other-language editions",
-        observation: `Result cards for “${name}” include ${langs.join(", ")} editions.`,
+        observation: `Result cards for “${name}” include other-language editions. Detected: ${langs.join(", ")}.`,
         severity: matching.length === 0 ? 3 : 2,
       });
     }
@@ -371,15 +383,73 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   return issues;
 }
 
-/** The product page is a different language from an English query, or null. */
+const COMMON_TITLE = new Set(
+  "about after again also and are back best book books break build change changes clear edition english every first from good great guide habit habits hardcover into life little more paperback power proven remarkable result results small story that the this tiny with your world easy way matt haig james clear".split(
+    " ",
+  ),
+);
+
+/** A colon subtitle that is not English, such as "Chote Badlav, Asadharan Parinaam". */
+export function foreignSubtitle(text: string, query: string): boolean {
+  const at = text.toLowerCase().indexOf(query.toLowerCase());
+  const rest = at >= 0 ? text.slice(at + query.length) : "";
+  const words = rest.split(/[^A-Za-z]+/).filter((word) => word.length >= 4 && !COMMON_TITLE.has(word.toLowerCase()));
+  return words.length >= 2;
+}
+
+/**
+ * A product page in another language. A language menu that lists several
+ * languages is not a product-details value, so it does not send the journey back.
+ */
 export function foreignEdition(text: string, query: string): string | null {
   if (!/[A-Za-z]{3}/.test(query) || isOtherLanguage(query)) return null;
-  const field = text.match(/\blanguage\b\s*[:\-]?\s*(hindi|english|telugu|tamil|malayalam|kannada|bengali|marathi|gujarati|urdu)\b/i);
-  if (field) return /^english$/i.test(field[1]) ? null : field[1][0].toUpperCase() + field[1].slice(1).toLowerCase();
-  const head = text.slice(0, 700);
-  const scripts = languagesIn(head);
-  if (scripts.length) return scripts[0];
-  return null;
+  const details = text.match(/product details[\s\S]{0,1500}/i)?.[0] || text;
+  const fields = [...details.matchAll(/\blanguage\b\s*[:\-]?\s*([A-Za-z]+)/gi)];
+  for (const field of fields) {
+    const value = field[1];
+    const window = details.slice(Math.max(0, (field.index || 0) - 40), (field.index || 0) + 120);
+    const many = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(window));
+    if (many.length > 1) continue;
+    if (/^english$/i.test(value)) return null;
+    if (LANGUAGE_NAMES.some((lang) => lang.toLowerCase() === value.toLowerCase())) {
+      return value[0].toUpperCase() + value.slice(1).toLowerCase();
+    }
+  }
+  if (foreignSubtitle(text, query)) return "another language";
+  const scripts = languagesIn(text.slice(0, 1500)).filter((lang) => SCRIPT_LANGUAGES.some(([, name]) => name === lang) && new RegExp(SCRIPT_LANGUAGES.find(([, name]) => name === lang)![0]).test(text.slice(0, 1500)));
+  return scripts[0] || null;
+}
+
+export interface IssueStep {
+  url: string;
+  screenshotId: string | null;
+  imagesReady: boolean;
+  resultIssues: ResultIssue[];
+}
+
+/** Put each finding on the settled screenshot of that page. A loading shot does not keep an image finding. */
+export function placeIssues(steps: IssueStep[], index: number, issues: readonly ResultIssue[]): void {
+  const step = steps[index];
+  if (!step?.screenshotId) return;
+  const path = step.url.split("?")[0];
+  for (const issue of issues) {
+    if (/image/i.test(issue.title) && !step.imagesReady) continue;
+    if (step.imagesReady) {
+      for (const prior of steps) {
+        if (prior === step || prior.url.split("?")[0] !== path) continue;
+        prior.resultIssues = prior.resultIssues.filter((item) => item.title !== issue.title);
+      }
+    }
+    if (!step.resultIssues.some((item) => item.title === issue.title)) step.resultIssues.push({ ...issue });
+  }
+}
+
+/** Homepage missing covers are cosmetic. A missing result cover is minor. */
+export function adjustedCoverSeverity(finding: { title: string; observation: string; severity: number }): number {
+  const blob = `${finding.title} ${finding.observation}`;
+  if (!/no image available|missing .{0,40}(cover|image)|cover images/i.test(blob)) return finding.severity;
+  if (/homepage|featured/i.test(blob)) return Math.min(finding.severity, 1);
+  return Math.min(finding.severity, 2);
 }
 
 /** @deprecated body-text helper kept for callers that pass a page blob. Prefer card titles. */
@@ -442,8 +512,7 @@ export function specificResultNote(
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
   const listed = count && page !== "cart" ? ` The search listed ${count.n} ${count.noun}.` : "";
   if (page === "cart" || cartPageReady(sample, endUrl) || /added to cart successfully|\bgo to cart\b/i.test(sample)) {
-    const qty = sample.match(/\b(?:qty|quantity)\s*:?\s*([1-9]\d*)\b/i);
-    const items = cartCount(sample) ?? (qty ? Number(qty[1]) : null);
+    const items = itemQuantity(sample);
     const shown = items !== null ? ` The cart shows ${items} item${items === 1 ? "" : "s"}.` : "";
     return `Added ${place || "the item"} to the cart.${shown}`;
   }

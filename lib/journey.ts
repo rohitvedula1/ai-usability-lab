@@ -17,7 +17,9 @@ import {
   isUnlistedNavigation,
   normalizeAuditUrl,
   pageStop,
+  placeIssues,
   PLACEHOLDERS_REMAINED,
+  type IssueStep,
   resultClickRejection,
   foreignEdition,
   resultCount,
@@ -196,21 +198,25 @@ export async function runUseCaseJourney(opts: {
     let returnedForEdition = false;
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
-    const seenIssues = new Set<string>();
     const languageRejects = new Map<string, number>();
     const noteResults = (text: string, cards: readonly string[], imagesReady: boolean) => {
       const count = resultCount(text);
       if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
       const step = steps[steps.length - 1];
       const product = /no image available|out of stock/i.test(text) && /add to cart|go to cart|buy now/i.test(text);
-      if (!step?.screenshotId || (!count && !product)) return;
+      if (!step?.screenshotId || (!count && !product && !/no image available/i.test(text))) return;
+      step.imagesReady = imagesReady;
       const sources = product ? [text.slice(0, 1500), ...cards] : cards;
-      for (const issue of resultPageIssues(searchedFor, sources, text)) {
-        if (!imagesReady && /image/i.test(issue.title)) continue;
-        if (seenIssues.has(issue.title)) continue;
-        seenIssues.add(issue.title);
-        step.resultIssues = [...(step.resultIssues || []), issue];
-      }
+      const view: IssueStep[] = steps.map((item) => ({
+        url: item.url,
+        screenshotId: item.screenshotId,
+        imagesReady: item.imagesReady ?? false,
+        resultIssues: item.resultIssues || [],
+      }));
+      placeIssues(view, view.length - 1, resultPageIssues(searchedFor, sources, text));
+      steps.forEach((item, index) => {
+        item.resultIssues = view[index].resultIssues;
+      });
     };
     const finishNote = (text: string, title: string, url: string, evidencedNow: boolean, stillLoading: boolean) => {
       const aligned = alignCompletedNote(
@@ -326,6 +332,16 @@ export async function runUseCaseJourney(opts: {
         const labelKey = (element?.name || "").trim().toLowerCase();
         rememberLinks(snap.elements);
         let offPage: string | null = null;
+        if (
+          action.type === "click" &&
+          !searchedFor &&
+          taskKind(taskEvidence(opts.useCase)) === "cart" &&
+          element &&
+          !isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText }) &&
+          !/search/i.test(element.name)
+        ) {
+          offPage = `Start by typing “${opts.useCase.title.replace(/^find and add /i, "").replace(/ to the cart$/i, "")}” into the search box. Do not open a homepage item first.`;
+        }
         if (action.type === "navigate" && action.url) {
           if (isUnlistedNavigation(action.url, [...seenUrls])) {
             offPage = "That address was not a link on the page. Click a visible result instead of typing a product URL.";
@@ -463,6 +479,7 @@ export async function runUseCaseJourney(opts: {
             agentIssue: !performed.suggestion.picked,
           });
           notePlaceholders();
+          noteResults(page.url() ? (await snapshotPage(page).catch(() => afterSnap)).bodyText : afterSnap.bodyText, afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
           if (performed.suggestion.picked) {
             const picked = performed.suggestion.picked;
             searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;

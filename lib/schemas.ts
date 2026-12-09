@@ -155,6 +155,8 @@ export interface JourneyStep {
   siteError?: string | null;
   /** Result-page problems read from the page text, such as a missing image. */
   resultIssues?: { title: string; observation: string; severity: number }[];
+  /** False when this screenshot was taken while cover images were still loading. */
+  imagesReady?: boolean;
 }
 
 export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   adjustedConfidence,
+  adjustedCoverSeverity,
   alignCompletedNote,
   cartAdvanced,
   cartPageReady,
@@ -15,6 +16,7 @@ import {
   detailVisible,
   isTransientLoadingFinding,
   resultClickRejection,
+  placeIssues,
   resultPageIssues,
   resultsVisible,
   specificResultNote,
@@ -387,6 +389,25 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   );
   assert.equal(isAgentLimitation("Agent repetition during search interactions."), true);
   assert.equal(isAgentLimitation("The footer repeats the same links on every page."), false);
+  const bareCart = "Shopping Cart The Midnight Library Matt Haig Rs 482 1 Proceed to Checkout";
+  assert.equal(cartPageReady(bareCart, "https://www.bookswagon.com/cart"), true);
+  const midnight = alignCompletedNote("stopped", bareCart, false, false, "Shopping Cart", "The Midnight Library", "results", null, "cart", "https://www.bookswagon.com/cart");
+  assert.equal(midnight.status, "completed");
+  assert.equal(midnight.notes, "Added The Midnight Library to the cart. The cart shows 1 item.");
+  assert.equal(/not in the cart yet|listings, prices/.test(midnight.notes), false);
+  assert.equal(
+    foreignEdition("Atomic Habits: Chote Badlav, Asadharan Parinaam Add To Cart Rs 339", "Atomic Habits"),
+    "another language",
+  );
+  assert.equal(foreignEdition("Language English Hindi Tamil Telugu Select a language", "Atomic Habits"), null);
+  const loading = { url: "https://www.bookswagon.com/search-books/the-midnight-library", screenshotId: "S5", imagesReady: false, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  const settled = { url: loading.url, screenshotId: "S6", imagesReady: true, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  const midnightIssues = resultPageIssues("The Midnight Library", [], "205 titles found No Image Available 0.0₹482");
+  placeIssues([loading, settled], 0, midnightIssues);
+  placeIssues([loading, settled], 1, midnightIssues);
+  assert.equal(loading.resultIssues.some((issue) => /image/i.test(issue.title)), false);
+  assert.ok(settled.resultIssues.some((issue) => /No Image Available/.test(issue.observation)));
+  assert.equal(adjustedCoverSeverity({ title: "Missing book cover images on homepage featured lists", observation: "Featured lists on the homepage have no covers.", severity: 3 }), 1);
   assert.equal(cartAdvanced("Search results", "Added to cart successfully! Go to Cart"), true);
   assert.equal(
     specificResultNote("Added to cart successfully! Go to Cart 1", "The Count of Monte Cristo", "The Count of Monte Cristo"),
