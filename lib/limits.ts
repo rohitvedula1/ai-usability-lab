@@ -78,6 +78,9 @@ export function enforcePersonaUseCaseLimits<P extends { id: string }, U extends 
     if (list.length < minUseCases) {
       notes.push(`Persona ${persona.id} has ${list.length} use case(s) (target ${minUseCases}–${maxUseCases}).`);
     }
+    list.forEach((useCase, index) => {
+      useCase.id = `${persona.id}u${index + 1}`;
+    });
     keptUseCases.push(...list);
   }
 

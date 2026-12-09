@@ -24,6 +24,8 @@ import {
   PLACEHOLDERS_REMAINED,
   type IssueStep,
   resultClickRejection,
+  resultPreference,
+  sameResultsStep,
   abandonsToHome,
   foreignEdition,
   isProductUrl,
@@ -54,7 +56,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { addToCartSpinning, blankCoversInView, dismissSkeletonSuggestion, pauseHero, settleAddToCart, settleCart, settlePage, type SettleState } from "./settle.ts";
+import { addToCartSpinning, blankCoversInView, dismissSkeletonSuggestion, pauseHero, settleAddToCart, settleCart, settleChrome, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -66,6 +68,7 @@ import {
   gotoWithRetry,
   humanPause,
   newSafeContext,
+  languageForHref,
   readProductDetails,
   shoot,
   snapshotPage,
@@ -173,10 +176,13 @@ export async function runUseCaseJourney(opts: {
   let actionsDone = 0;
 
   const push = (step: Omit<JourneyStep, "index">) => {
-    steps.push({ index: steps.length + 1, ...step, note: stepNote(step.action, step.target, step.note || "") });
+    const prev = steps[steps.length - 1];
+    if (prev && sameResultsStep(prev.url, step.url, step.action)) return;
+    steps.push({ index: steps.length + 1, ...step, note: stepNote(step.action, step.target, step.note || ""), settled: lastShotSettled });
   };
 
   let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
+  let lastShotSettled = true;
   let loadFailure = "";
   let productStuck = false;
   const pageText = (snap: { title: string; bodyText: string; productDetails: string } | null) =>
@@ -209,6 +215,7 @@ export async function runUseCaseJourney(opts: {
     if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
     await dismissSkeletonSuggestion(page).catch(() => {});
     if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
+    lastShotSettled = await settleChrome(page).catch(() => true);
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -621,14 +628,17 @@ export async function runUseCaseJourney(opts: {
             const path = (card.match(/\/book\/[^\s\]}]+/) || [])[0] || "";
             return Boolean(path) && href.includes(path);
           });
-          const marked = (matched || "").match(/\{\{([^}]+)\}\}/)?.[1] || "";
-          const coverLabel = withLanguageTokens(`${own || element.name} ${element.href || ""} ${marked}`);
-          language = resultClickRejection(
-            searchedFor,
-            coverLabel,
-            snap.visibleCards.map((card) => withLanguageTokens(card.replace(/\{\{[^}]*\}\}/g, ""))),
-            times,
-          );
+          let marked = (matched || "").match(/\{\{([^}]+)\}\}/)?.[1] || "";
+          if (!marked && href) marked = await languageForHref(page, href);
+          const coverLabel = `${own || element.name} ${element.href || ""} ${marked}`.trim();
+          const clickedCard = `${matched || coverLabel}${marked ? ` {{${marked}}}` : ""}`;
+          language = resultPreference(searchedFor, clickedCard, snap.visibleCards)
+            || resultClickRejection(
+              searchedFor,
+              withLanguageTokens(coverLabel),
+              snap.visibleCards.map((card) => withLanguageTokens(card.replace(/\{\{[^}]*\}\}/g, ""))),
+              times,
+            );
           if (language) languageRejects.set(element.id, times + 1);
         }
         const dead =
@@ -669,8 +679,16 @@ export async function runUseCaseJourney(opts: {
           if (signal !== "none") sawAddToast = true;
           buttonSpinning = await addToCartSpinning(page).catch(() => false);
         }
-        if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label)) {
+        if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label) && !/add to cart/i.test(performed.label)) {
+          if (!/\/cart\b/i.test(page.url())) {
+            await page.waitForURL((url) => /\/cart\b/i.test(url.pathname), { timeout: 6_000 }).catch(() => {});
+          }
+          if (!/\/cart\b/i.test(page.url())) {
+            await page.locator("a[href$='/cart'], a[href$='/cart/']").first().click({ timeout: 2_000 }).catch(() => {});
+            await page.waitForURL((url) => /\/cart\b/i.test(url.pathname), { timeout: 6_000 }).catch(() => {});
+          }
           await settleCart(page).catch(() => {});
+          await settleChrome(page, 3_000).catch(() => false);
         }
         const resultsAlready = sawResults || resultsPageSeen(snap.url, snap.bodyText);
         if (redundantSearchStep(action.type, performed.label, snap.url, page.url(), resultsAlready)) {
@@ -690,10 +708,11 @@ export async function runUseCaseJourney(opts: {
           replan = true;
           break;
         }
+        const openedCart = action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label) && !/add to cart/i.test(performed.label);
         push({
           action: action.type,
           target: performed.label,
-          note: performed.note,
+          note: openedCart ? (/\/cart\b/i.test(page.url()) ? "Opened the cart." : "Clicked the cart control.") : performed.note,
           url: page.url(),
           screenshotId: shot,
           problem,
@@ -777,7 +796,8 @@ export async function runUseCaseJourney(opts: {
               title: afterSnap.productTitle || searchedFor || "this book",
             })
           : null;
-        if (coverIssue && steps[steps.length - 1]?.screenshotId) {
+        const alreadyRecorded = steps.some((item) => (item.resultIssues || []).some((issue) => issue.title === coverIssue?.title));
+        if (coverIssue && !alreadyRecorded && steps[steps.length - 1]?.screenshotId) {
           const current = steps[steps.length - 1].resultIssues || [];
           if (!current.some((item) => item.title === coverIssue.title)) steps[steps.length - 1].resultIssues = [...current, coverIssue];
         }
@@ -820,7 +840,10 @@ export async function runUseCaseJourney(opts: {
           if (alreadyInCart) addedForeign = edition;
           else if (!returnedForEdition) {
             returnedForEdition = true;
-            if (steps[steps.length - 1]) steps[steps.length - 1].resultIssues = [];
+            if (steps[steps.length - 1]) {
+              steps[steps.length - 1].resultIssues = [];
+              steps[steps.length - 1].note = alignStepNote(steps[steps.length - 1].note, edition, searchedFor, true);
+            }
             stuck = `This product is ${editionPhrase(edition)} of “${searchedFor}”. Go back to the results and open a different result.`;
             await page.goBack({ timeout: 8_000 }).catch(() => {});
             replan = true;

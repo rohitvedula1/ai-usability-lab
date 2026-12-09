@@ -157,6 +157,8 @@ export interface JourneyStep {
   resultIssues?: { title: string; observation: string; severity: number }[];
   /** False when this screenshot was taken while cover images were still loading. */
   imagesReady?: boolean;
+  /** False when a skeleton or spinner was still in view after the wait. */
+  settled?: boolean;
 }
 
 export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {

@@ -125,8 +125,7 @@ export function cartAdvanced(startText: string, endText: string): boolean {
 
 /** A cart page that lists an item. Bookswagon uses a bare "1" stepper, not the word "qty". */
 export function cartPageReady(text: string, url: string): boolean {
-  const onCart = /\/cart\b/i.test(url) || /\bshopping cart\b/i.test(text);
-  if (!onCart) return false;
+  if (!/\/cart\b/i.test(url)) return false;
   const price = /(?:[₹$€£]\s?|\bRs\.?\s?)\d/.test(text);
   if (!price) return false;
   if (/\b(?:qty|quantity)\s*:?\s*[1-9]\d*\b/i.test(text)) return true;
@@ -313,6 +312,39 @@ export function withLanguageTokens(text: string): string {
   return extra.length ? `${text} ${extra.join(" ")}` : text;
 }
 
+function editionMark(card: string): string {
+  return (card.match(/\{\{([^}]+)\}\}/) || [])[1] || "";
+}
+
+function cardLooksForeign(card: string): boolean {
+  const mark = editionMark(card);
+  if (mark && !/^english$/i.test(mark)) return true;
+  return isOtherLanguage(card.replace(/\{\{[^}]*\}\}/g, ""));
+}
+
+function cardHasCover(card: string): boolean {
+  return !/no image available/i.test(card);
+}
+
+function cardHasRating(card: string): boolean {
+  const rating = card.replace(/\{\{[^}]*\}\}/g, "").match(/\b(\d\.\d)\b/);
+  return Boolean(rating && rating[1] !== "0.0");
+}
+
+/** Prefer an English result with a real cover over a foreign edition, a missing cover, or a 0.0 rating. */
+export function resultPreference(query: string, clicked: string, cards: readonly string[]): string | null {
+  const wanted = query.trim().toLowerCase();
+  if (wanted.length < 3) return null;
+  const others = cards.filter((card) => card.toLowerCase().includes(wanted) && !sameCard(card, clicked) && !cardLooksForeign(card));
+  if (!others.length) return null;
+  const best = [...others].sort((a, b) => Number(cardHasCover(b)) - Number(cardHasCover(a)) || Number(cardHasRating(b)) - Number(cardHasRating(a)))[0];
+  const title = bookTitleFromCard(best.replace(/\{\{[^}]*\}\}/g, "")) || "the other result";
+  if (cardLooksForeign(clicked)) return `“${title}” is the edition that matches the query. Open that result instead.`;
+  if (!cardHasCover(clicked) && cardHasCover(best)) return `That result has no cover. Open “${title}” instead.`;
+  if (!cardHasRating(clicked) && cardHasRating(best) && cardHasCover(best)) return `That result shows 0.0. Open “${title}” instead.`;
+  return null;
+}
+
 export function resultClickRejection(query: string, label: string, candidates: readonly string[] = [], timesRejected = 0): string | null {
   if (timesRejected >= 1) return null;
   const wanted = query.trim();
@@ -482,9 +514,10 @@ export function languageFromEmbedded(source: string, isbn = ""): string | null {
   return known || null;
 }
 
-export function alignStepNote(note: string, edition: string | null, query: string): string {
+export function alignStepNote(note: string, edition: string | null, query: string, left = false): string {
   if (!edition) return note;
-  return `Opened ${editionPhrase(edition)} of “${query.trim() || "the item"}”.`;
+  const base = `Opened ${editionPhrase(edition)} of “${query.trim() || "the item"}”`;
+  return left ? `${base}, then went back to the results.` : `${base}.`;
 }
 
 export function resultPageIssues(query: string, cards: readonly string[], pageText = "", url = ""): ResultIssue[] {
@@ -506,7 +539,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
     const verb = names.length > 1 ? "show" : "shows";
     const many = names.length > 1 || zeroCards.length > 1;
     issues.push({
-      title: many ? "Book cards show 0.0" : "A book card shows 0.0",
+      title: home ? (many ? "Homepage cards show 0.0" : "A homepage card shows 0.0") : many ? "Book cards show 0.0" : "A book card shows 0.0",
       observation: home ? `${subject} on the homepage ${verb} 0.0 next to the price.` : `${subject} ${verb} 0.0 next to the price.`,
       severity: 2,
     });
@@ -716,15 +749,23 @@ export function stepNote(action: string, target: string, note: string): string {
     return `Pressed ${name || "the key"}.`;
   }
   if (action === "click") {
-    if (/go to cart|shopping cart|view cart/i.test(name)) return "Opened the cart.";
+    if (/go to cart|shopping cart|view cart/i.test(name) && !/add to cart/i.test(name)) return /opened the cart/i.test(kept) ? "Opened the cart." : "Clicked the cart control.";
     if (/add to cart/i.test(name)) return "Clicked Add to Cart.";
     if (/buy now/i.test(name)) return "Clicked Buy Now.";
     if (/^(search|find|go)$/i.test(name)) return "Submitted the search.";
-    return name ? `Opened “${name}”.` : "Clicked the control.";
+    const title = bookTitleFromCard(name) || name;
+    return title ? `Opened “${title}”.` : "Clicked the control.";
   }
   if (action === "open") return sentence(kept || "Opened the site as a first-time visitor");
   if (action === "suggestion") return sentence(kept || `Selected “${name}”`);
   return sentence(kept || "Continued");
+}
+
+/** Typing, a suggestion, and Enter that all stay on the same results URL are one search. */
+export function sameResultsStep(prevUrl: string, nextUrl: string, action: string): boolean {
+  if (!prevUrl || prevUrl !== nextUrl) return false;
+  if (!/search-books|\/search\b/i.test(nextUrl)) return false;
+  return action === "type" || action === "suggestion" || action === "press";
 }
 
 /** A search submit that does not leave a results page that is already open. */
@@ -816,8 +857,7 @@ export function isTransientLoadingLimitation(text: string): boolean {
 }
 
 /** When the cart click's step was recorded before the browser finished opening /cart. */
-export function cartStepUrl(stepUrl: string, finalUrl: string, target: string): string {
-  if (/\/cart\b/i.test(finalUrl) && /\bcart\b/i.test(target) && !/\/cart\b/i.test(stepUrl)) return finalUrl;
+export function cartStepUrl(stepUrl: string, _finalUrl: string, _target: string): string {
   return stepUrl;
 }
 

@@ -361,13 +361,17 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
             .join(" ")
         : "";
       const input = el as HTMLInputElement;
-      const name = clean(
-        el.getAttribute("aria-label") ||
-          labelled ||
-          (tag === "input" || tag === "textarea" || tag === "select" ? input.placeholder || input.name : "") ||
-          el.textContent ||
-          el.getAttribute("title") ||
-          "",
+      const headingName = clean(el.querySelector("h1, h2, h3")?.textContent || "");
+      const name = (headingName.length > 2
+        ? headingName
+        : clean(
+            el.getAttribute("aria-label") ||
+              labelled ||
+              (tag === "input" || tag === "textarea" || tag === "select" ? input.placeholder || input.name : "") ||
+              el.textContent ||
+              el.getAttribute("title") ||
+              "",
+          )
       ).slice(0, 140);
       if (!name && !el.getAttribute("href")) continue;
       const rect = (el as HTMLElement).getBoundingClientRect();
@@ -419,13 +423,13 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .slice(0, 80);
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .slice(0, 10);
+      .slice(0, 16);
     const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 8 && rect.height > 8;
     const visibleCards: string[] = [];
     let visiblePlaceholder = false;
     for (const node of Array.from(document.querySelectorAll("body *"))) {
       const label = (node.textContent || "").replace(/\s+/g, " ").trim();
-      if (!/^no image( available)?$/i.test(label)) continue;
+      if (label.length > 40 || !/^no image( available)?$/i.test(label)) continue;
       const rect = node.getBoundingClientRect();
       const shown = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
       if (shown >= 8 && rect.left < window.innerWidth && rect.right > 0) visiblePlaceholder = true;
@@ -500,18 +504,22 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     };
   });
   const covers = await placeholderCoverLabels(page, data.coverImages);
-  const visibleCards = await annotateIsbnLanguages(page, data.visibleCards);
+  const visibleCards = (await annotateIsbnLanguages(page, data.visibleCards)).map((card) => {
+    const isbn = (card.match(/97[89]\d{10}/) || [])[0] || "";
+    return isbn && covers.srcs.some((src) => src.includes(isbn)) ? `${card} No Image Available` : card;
+  });
   const { coverImages: _covers, visibleCards: _cards, ...rest } = data;
   return { url: page.url(), ...rest, visibleCards, placeholderCovers: covers.main, relatedPlaceholders: covers.related };
 }
 
 const coverTypes = new WeakMap<Page, Map<string, boolean>>();
 
-async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string; role: string }[]): Promise<{ main: string[]; related: string[] }> {
+async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string; role: string }[]): Promise<{ main: string[]; related: string[]; srcs: string[] }> {
   const cache = coverTypes.get(page) || new Map<string, boolean>();
   coverTypes.set(page, cache);
   const main: string[] = [];
   const related: string[] = [];
+  const srcs: string[] = [];
   const queue = covers.slice(0, 8);
   for (let index = 0; index < queue.length; index += 4) {
     await Promise.all(
@@ -521,12 +529,13 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
         const missing = await coverIsPlaceholder(page, cache, upstream);
         if (!missing && !/no image available/i.test(cover.alt)) return;
         const label = cover.alt || "No Image Available";
+        srcs.push(cover.src);
         if (cover.role === "related") related.push(label);
         else main.push(label);
       }),
     );
   }
-  return { main, related };
+  return { main, related, srcs };
 }
 
 async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstream: string): Promise<boolean> {
@@ -576,14 +585,14 @@ async function annotateIsbnLanguages(page: Page, cards: string[]): Promise<strin
       try {
         const url = new URL(href, page.url()).toString();
         if (!sameSite(url, page.url()) || !(await hostIsPublic(new URL(url).hostname))) return;
-        const response = await page.request.fetch(url, { timeout: COVER_PROBE_MS });
+        const response = await page.request.fetch(url, { timeout: 4_000 });
         const length = Number(response.headers()["content-length"] || 0);
         if (length > 400_000) return;
         const body = (await response.text()).slice(0, 200_000);
         const lang = languageFromEmbedded(body, isbn);
         if (lang) cache.set(isbn, lang);
       } catch {
-        cache.set(isbn, "");
+        // A failed lookup can be tried again on the next snapshot.
       }
     }),
   );
@@ -592,6 +601,27 @@ async function annotateIsbnLanguages(page: Page, cards: string[]): Promise<strin
     const lang = isbn ? cache.get(isbn) : "";
     return lang ? `${card} {{${lang}}}` : card;
   });
+}
+
+/** Language for one result link, used before the click so a Hindi card is not opened when an English one is visible. */
+export async function languageForHref(page: Page, href: string): Promise<string> {
+  const isbn = (href.match(/97[89]\d{10}/) || [])[0] || "";
+  if (!isbn) return "";
+  const cache = isbnLanguages.get(page) || new Map<string, string>();
+  isbnLanguages.set(page, cache);
+  const known = cache.get(isbn);
+  if (known) return known;
+  try {
+    const url = new URL(href, page.url()).toString();
+    if (!sameSite(url, page.url()) || !(await hostIsPublic(new URL(url).hostname))) return "";
+    const response = await page.request.fetch(url, { timeout: 4_000 });
+    const body = (await response.text()).slice(0, 200_000);
+    const lang = languageFromEmbedded(body, isbn) || "";
+    if (lang) cache.set(isbn, lang);
+    return lang;
+  } catch {
+    return "";
+  }
 }
 
 /** Product records that arrive by fetch, XHR, or an RSC payload after a client navigation. */

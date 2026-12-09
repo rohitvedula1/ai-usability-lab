@@ -32,7 +32,7 @@ test("a shop keeps the add-to-cart task when only one use case is allowed", () =
     );
     const kept = enforcePersonaUseCaseLimits([{ id: "p1" }], shaped);
     assert.equal(kept.useCases.length, 1);
-    assert.equal(kept.useCases[0].id, "p1u2");
+    assert.equal(kept.useCases[0].id, "p1u1");
     assert.equal(taskKind({ title: kept.useCases[0].title, successCriteria: kept.useCases[0].success_criteria, hints: kept.useCases[0].task_hints }), "cart");
   } finally {
     delete process.env.MAX_USE_CASES_PER_PERSONA;

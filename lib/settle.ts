@@ -177,6 +177,35 @@ export async function addToCartSpinning(page: Page): Promise<boolean> {
     .catch(() => false);
 }
 
+/** Grey cards and button spinners in view. Returns true when they have cleared. */
+export async function settleChrome(page: Page, maxMs = 4_000): Promise<boolean> {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    const busy = await page
+      .evaluate(() => {
+        const shown = (el: Element, minW: number, minH: number) => {
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width >= minW && rect.height >= minH && rect.bottom > 0 && rect.top < window.innerHeight;
+        };
+        const skeleton = Array.from(document.querySelectorAll("[class*='skeleton' i], [class*='shimmer' i], [class*='pulse' i]")).some((el) => {
+          if (!shown(el, 48, 24)) return false;
+          const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+          return text.length < 2;
+        });
+        const spin = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some((el) => shown(el, 8, 8));
+        return skeleton || spin;
+      })
+      .catch(() => false);
+    if (!busy && !(await addToCartSpinning(page))) return true;
+    const remaining = maxMs - (Date.now() - started);
+    if (remaining <= 0) break;
+    await page.waitForTimeout(Math.min(250, remaining));
+  }
+  return false;
+}
+
 export async function settleAddToCart(page: Page, maxMs = 6_000): Promise<void> {
   const started = Date.now();
   while (Date.now() - started < maxMs) {

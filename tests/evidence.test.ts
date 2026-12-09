@@ -19,6 +19,8 @@ import {
   MISSING_COVER_RECOMMENDATION,
   normalizeModelFinding,
   redundantSearchStep,
+  resultPreference,
+  sameResultsStep,
   stepNote,
   languageNearIsbn,
   matchingShot,
@@ -650,7 +652,7 @@ test("a product page reloads once, and a failed load is a site finding rather th
   assert.equal(cartSurfaceReady("https://www.bookswagon.com/cart", "Shopping Cart Atomic Habits Rs 1908 1 Proceed to Checkout", false), true);
   assert.equal(
     cartStepUrl("https://www.bookswagon.com/book/atomic-habits/9781847941831", "https://www.bookswagon.com/cart", "Shopping Cart"),
-    "https://www.bookswagon.com/cart",
+    "https://www.bookswagon.com/book/atomic-habits/9781847941831",
   );
   assert.equal(isTransientLoadingLimitation("The search suggestion dropdown showed a loading spinner state briefly before results appeared."), true);
   assert.equal(isTransientLoadingLimitation("The footer repeats the same links on every page."), false);
@@ -865,12 +867,28 @@ test("step notes describe what happened, and a search submit on an open results 
     "Opened “Atomic Habits”.",
   );
   assert.equal(stepNote("click", "Add to Cart", "Add the English edition of Atomic Habits to the cart as per the task requirements."), "Clicked Add to Cart.");
-  assert.equal(stepNote("click", "Go to Cart", "click Go to Cart"), "Opened the cart.");
+  assert.equal(stepNote("click", "Go to Cart", "click Go to Cart"), "Clicked the cart control.");
+  assert.equal(stepNote("click", "Go to Cart", "Opened the cart."), "Opened the cart.");
   assert.equal(stepNote("press", "Enter", "Submit search for Atomic Habits"), "Submitted the search for Atomic Habits.");
   assert.equal(stepNote("click", "Atomic Habits", "Opened the Hindi edition of “Atomic Habits”."), "Opened the Hindi edition of “Atomic Habits”.");
   assert.equal(redundantSearchStep("press", "Enter", "https://www.bookswagon.com/search-books/atomic-habits", "https://www.bookswagon.com/search-books/atomic-habits", true), true);
   assert.equal(redundantSearchStep("press", "Enter", "https://www.bookswagon.com/", "https://www.bookswagon.com/search-books/atomic-habits", false), false);
-  assert.match(resultClickRejection("Atomic Habits", "Atomic Habits {{Hindi}}", ["Atomic Habits James Clear ₹339 /book/atomic-habits-james-clear/9780735211292"]) || "", /another language/);
+  assert.equal(sameResultsStep("https://www.bookswagon.com/search-books/atomic-habits", "https://www.bookswagon.com/search-books/atomic-habits", "press"), true);
+  assert.equal(sameResultsStep("https://www.bookswagon.com/", "https://www.bookswagon.com/search-books/atomic-habits", "press"), false);
+  assert.equal(
+    stepNote("click", "31% OFFThe Psychology of MoneyMorgan Housel4.5₹275₹399", "Open it."),
+    "Opened “The Psychology of Money”.",
+  );
+  assert.equal(
+    stepNote("click", "29% OFFAtomic HabitsClear, James0.0₹922₹1299", "Open it."),
+    "Opened “Atomic Habits”.",
+  );
+  const english = "Atomic Habits James Clear 4.9 ₹1908 [[/book/atomic-habits-james-clear/9780735211292]]";
+  const hindi = "Atomic Habits James Clear 4.8 ₹339 [[/book/atomic-habits-james-clear/9789390085255]] {{Hindi}}";
+  const bare = "Atomic Habits Clear, James 0.0 ₹922 No Image Available [[/book/atomic-habits-na/9781847943910]]";
+  assert.match(resultPreference("Atomic Habits", hindi, [english, hindi, bare]) || "", /Atomic Habits.*edition that matches/);
+  assert.match(resultPreference("Atomic Habits", bare, [english, bare]) || "", /no cover/);
+  assert.equal(alignStepNote("Opened it.", "Hindi", "Atomic Habits", true), "Opened the Hindi edition of “Atomic Habits”, then went back to the results.");
 });
 
 test("a 0.0 that is not on a visible card is not a finding", () => {

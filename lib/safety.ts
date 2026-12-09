@@ -104,19 +104,27 @@ export function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): P
 
 export const DNS_LOOKUP_MS = 2_000;
 
+/** A timed-out lookup is not public. One retry, then closed. */
+export function decideLookup(attempts: readonly (boolean | null)[]): boolean {
+  for (const value of attempts) if (value !== null) return value;
+  return false;
+}
+
 /** Resolve every address of the host; safe only if all are public. Cached per run. */
 export function hostIsPublic(hostname: string): Promise<boolean> {
   const host = hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host)) return Promise.resolve(!isBlockedIp(host));
   let p = dnsCache.get(host);
   if (!p) {
-    p = withDeadline(
-      lookup(host, { all: true })
-        .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
-        .catch(() => false),
-      DNS_LOOKUP_MS,
-      true,
-    );
+    const once = () =>
+      withDeadline(
+        lookup(host, { all: true })
+          .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
+          .catch(() => false),
+        DNS_LOOKUP_MS,
+        null,
+      );
+    p = once().then(async (first) => decideLookup([first, first === null ? await once() : first]));
     dnsCache.set(host, p);
     setTimeout(() => dnsCache.delete(host), 60_000);
   }

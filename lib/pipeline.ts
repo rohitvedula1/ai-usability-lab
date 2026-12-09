@@ -92,6 +92,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
   const buffers = new Map<string, Buffer>();
   let shotN = 0;
   let belowFoldCards: { id: string; url: string; cards: string[] } | null = null;
+  const landingShots: { id: string; url: string; cards: string[]; text: string }[] = [];
   let previousShot: { id: string; jpeg: Buffer } | null = null;
   let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
@@ -136,7 +137,10 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     snap = await snapshotPage(page);
     await pauseHero(page);
     const first = await shoot(page);
-    if (first.length) await addShot(first, "Landing page, first screen", snap.url, null);
+    if (first.length) {
+      const id = await addShot(first, "Landing page, first screen", snap.url, null);
+      if (id) landingShots.push({ id, url: snap.url, cards: snap.visibleCards, text: `${snap.bodyText}\n${snap.placeholderCovers.length ? "No Image Available" : ""}` });
+    }
     await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
     for (let attempt = 0; attempt < 2 && (await blankCoversInView(page)) > 0; attempt += 1) {
       await settlePage(page, 3_000).catch(() => {});
@@ -148,6 +152,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     if (second.length) {
       const id = await addShot(second, "Landing page, one screen down", snap.url, null);
       belowFoldCards = { id, url: snap.url, cards: snap.visibleCards };
+      if (id) landingShots.push({ id, url: snap.url, cards: snap.visibleCards, text: `${snap.bodyText}\n${snap.placeholderCovers.length ? "No Image Available" : ""}` });
     }
     const landingClass = classifyPage(opened.status, snap.title, snap.bodyText);
     const userAgent = safe.userAgent;
@@ -242,25 +247,29 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     });
 
     const measured = measuredFindings(bounded.personas, bounded.useCases, outcomes);
-    if (belowFoldCards) {
+    if (landingShots.length && bounded.useCases[0]) {
       const persona = bounded.personas[0];
       const useCase = bounded.useCases[0];
-      for (const issue of resultPageIssues("", belowFoldCards.cards, "", belowFoldCards.url)) {
-        if (!/0\.0/.test(issue.observation) || !useCase) continue;
-        measured.push({
-          title: issue.title,
-          persona_id: useCase.persona_id,
-          use_case_id: useCase.id,
-          screenshot_id: belowFoldCards.id,
-          page_url: belowFoldCards.url,
-          evidence_type: "observed",
-          observation: issue.observation,
-          heuristic: NNG_HEURISTICS[0],
-          why_it_matters: `${persona?.name || "The persona"} can see this on the homepage while trying to ${inSentence(useCase.title)}.`,
-          recommendation: "Hide a rating until the book has reviews, instead of showing 0.0.",
-          severity: issue.severity,
-          confidence: "high",
-        });
+      for (const shot of landingShots) {
+        for (const issue of resultPageIssues("", shot.cards, shot.text, shot.url)) {
+          if (!useCase) continue;
+          if (!/0\.0|no image available/i.test(issue.observation)) continue;
+          if (/0\.0/.test(issue.observation) && shot.id !== belowFoldCards?.id) continue;
+          measured.push({
+            title: issue.title,
+            persona_id: useCase.persona_id,
+            use_case_id: useCase.id,
+            screenshot_id: shot.id,
+            page_url: shot.url,
+            evidence_type: "observed",
+            observation: issue.observation,
+            heuristic: NNG_HEURISTICS[0],
+            why_it_matters: `${persona?.name || "The persona"} can see this on the homepage while trying to ${inSentence(useCase.title)}.`,
+            recommendation: issueRecommendation(issue.title, issue.observation),
+            severity: issue.severity,
+            confidence: "high",
+          });
+        }
       }
     }
     let evaluation: EvaluationOutput = { use_case_results: [], strengths: [], findings: [], limitations: [] };
@@ -369,7 +378,8 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       return sum + estimateCost(model, part.reduce((s, c) => s + c.inputTokens, 0), part.reduce((s, c) => s + c.outputTokens, 0)).usd;
     }, 0);
 
-    const reportStrengths = evaluation.strengths.filter((item) => !item.screenshot_id || shotIds.has(item.screenshot_id)).slice(0, 5);
+    const unsettledShots = new Set(useCases.flatMap((useCase) => useCase.steps.filter((step) => step.settled === false && step.screenshotId).map((step) => step.screenshotId as string)));
+    const reportStrengths = evaluation.strengths.filter((item) => !item.screenshot_id || (shotIds.has(item.screenshot_id) && !unsettledShots.has(item.screenshot_id))).slice(0, 5);
     const report: Report = {
       targetUrl: rec.url,
       finalUrl,
