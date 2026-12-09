@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.9";
+export const PROMPT_VERSION = "phase0-prompts-v1.0";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -68,7 +68,7 @@ Rules:
 - Every finding names one element that is visible in that screenshot, and says what this persona could not do, was misled by, or had to work around on this task. If you cannot say that, do not report it.
 - Observation, then the Nielsen heuristic, then why it matters for this persona and task, then a specific recommendation.
 - Specific to this site and this task. No generic advice. Do not file opinions about density, spacing, cognitive load, nested controls, or sections that could be collapsible, unless that layout stopped the task or misled the persona. A normal filter sidebar is not a finding.
-- Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings. Do not describe "search loop" or "the agent clicked twice" as a usability problem.
+- Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings, and do not put them in the limitations list. Do not describe "search loop", "the agent clicked twice", or "the test agent could not filter" as a product problem.
 - When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
 - Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
 - A partial journey still needs findings when a screenshot shows a site problem: an error message, a control that did nothing, or text such as "please select a destination". Report that observed issue. Do not return an empty findings list in that case. Do not blame the site for a skipped or repeated agent action.

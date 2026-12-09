@@ -5,6 +5,7 @@ import {
   alignCompletedNote,
   cartAdvanced,
   completionSupported,
+  isAgentLimitation,
   isAgentProblem,
   isAgentSideFinding,
   isGenericFinding,
@@ -139,17 +140,34 @@ test("completion needs a new url, results, or a genuinely different screen", () 
     specificResultNote("Add To Cart Buy Now Rs 339", "Atomic Habits: Chote Badlav", "Atomic Habits", "product", { n: "193", noun: "titles found" }),
     "Opened the Atomic Habits product page. The search listed 193 titles found.",
   );
-  const resultsText = "193 titles found Atomic Habits Telugu edition Tamil edition Malayalam Hindi No Image Available rating 0.0 Rs 339";
-  const issues = resultPageIssues("Atomic Habits", resultsText);
-  assert.ok(issues.some((issue) => issue.title.includes("other-language") && /Telugu/.test(issue.observation)));
+  const englishCard = "32% OFFAtomic HabitsJames Clear4.8₹339₹499";
+  const expCard = "35% OFFAtomic Habits (EXP)James Clear0.0₹1490₹2292";
+  const cards = [
+    englishCard,
+    expCard,
+    "No Image Available Atomic Habits Tamil ₹210",
+    "Atomic Habits Telugu ₹180",
+    "Atomic Habits Hindi ₹160",
+    "മലയാളം Atomic Habits ₹120",
+    "Language Hindi Tamil Telugu Malayalam",
+  ];
+  const issues = resultPageIssues("Atomic Habits", cards);
+  const languages = issues.find((issue) => issue.title.includes("other-language"));
+  assert.ok(languages);
+  for (const lang of ["Hindi", "Tamil", "Telugu", "Malayalam"]) assert.match(languages?.observation || "", new RegExp(lang));
+  assert.equal(languages?.severity, 2);
+  const zero = issues.find((issue) => issue.title.includes("0.0"));
+  assert.match(zero?.observation || "", /shows 0\.0/);
+  assert.ok((zero?.severity || 0) <= 2);
   assert.ok(issues.some((issue) => /No Image Available/.test(issue.observation)));
-  assert.ok(issues.some((issue) => issue.title.includes("0.0")));
-  assert.equal(resultClickRejection("Atomic Habits", "Atomic Habits (EXP)", ["Atomic Habits (EXP)"]), null);
-  assert.match(resultClickRejection("Atomic Habits", "Atomic Habits Hindi", ["Atomic Habits (EXP)", "Atomic Habits Hindi"]) || "", /Atomic Habits \(EXP\)/);
-  assert.match(
-    resultClickRejection("Atomic Habits", "Atomic Habits: Chote Badlav, Asadharan Parinaam", ["Atomic Habits (EXP)", "Atomic Habits: Chote Badlav, Asadharan Parinaam"]) || "",
-    /Atomic Habits \(EXP\)/,
-  );
+  assert.equal(resultPageIssues("Mumbai", ["Language Hindi Tamil Telugu Malayalam", "Filters"]).length, 0);
+  assert.equal(resultClickRejection("Atomic Habits", englishCard, [englishCard, expCard]), null);
+  assert.equal(resultClickRejection("Atomic Habits", expCard, [englishCard, expCard]), null);
+  assert.equal(resultClickRejection("Atomic Habits", expCard, [englishCard, expCard], 1), null);
+  assert.equal(resultClickRejection("Atomic Habits", "Atomic Habits Hindi ₹160", ["Atomic Habits Hindi ₹160"]), null);
+  assert.match(resultClickRejection("Atomic Habits", "Atomic Habits Hindi ₹160", [englishCard, "Atomic Habits Hindi ₹160"]) || "", /Open “32% OFFAtomic Habits/);
+  assert.equal(isAgentLimitation("The test agent encountered limitations when trying to filter out other-language editions automatically."), true);
+  assert.equal(isAgentLimitation("The cart does not show which edition was added."), false);
   assert.equal(
     completionSupported({
       ...home,

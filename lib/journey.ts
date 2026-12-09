@@ -3,6 +3,7 @@
 // performs it, and records a screenshot at each meaningful step.
 import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
+import { applyTypedQuery } from "./goals.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
 import {
@@ -183,12 +184,13 @@ export async function runUseCaseJourney(opts: {
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
     const seenIssues = new Set<string>();
-    const noteResults = (text: string) => {
+    const languageRejects = new Map<string, number>();
+    const noteResults = (text: string, cards: readonly string[]) => {
       const count = resultCount(text);
       if (count && (!seenCount || /found/i.test(count.noun))) seenCount = { n: count.n, noun: count.noun };
       const step = steps[steps.length - 1];
       if (!step?.screenshotId || !count) return;
-      for (const issue of resultPageIssues(searchedFor, text)) {
+      for (const issue of resultPageIssues(searchedFor, cards)) {
         if (seenIssues.has(issue.title)) continue;
         seenIssues.add(issue.title);
         step.resultIssues = [...(step.resultIssues || []), issue];
@@ -307,14 +309,18 @@ export async function runUseCaseJourney(opts: {
         const labelKey = (element?.name || "").trim().toLowerCase();
         let language: string | null = null;
         if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
-          const near = await page
+          const own = await page
             .locator(`[data-aul-id="${element.id}"]`)
             .evaluate((el) => {
-              const card = el.closest("li, article, tr") || el.parentElement?.parentElement || el.parentElement;
-              return ((card as HTMLElement | null)?.innerText || "").replace(/\s+/g, " ").slice(0, 500);
+              const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+              const image = el instanceof HTMLImageElement ? el : el.querySelector("img");
+              const alt = image?.getAttribute("alt") || "";
+              return `${text} ${alt}`.replace(/\s+/g, " ").trim().slice(0, 240);
             })
-            .catch(() => "");
-          language = resultClickRejection(searchedFor, `${element.name} ${near}`, snap.elements.map((item) => item.name));
+            .catch(() => element.name);
+          const times = languageRejects.get(element.id) || 0;
+          language = resultClickRejection(searchedFor, own || element.name, snap.elements.map((item) => item.name), times);
+          if (language) languageRejects.set(element.id, times + 1);
         }
         const dead =
           labelKey && deadLabels.has(labelKey)
@@ -386,8 +392,14 @@ export async function runUseCaseJourney(opts: {
         }
         if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
           searchedFor = action.text.trim();
+          const updated = applyTypedQuery(opts.useCase, searchedFor);
+          opts.useCase.title = updated.title;
+          opts.useCase.scenario = updated.scenario || opts.useCase.scenario;
+          opts.useCase.success_criteria = updated.success_criteria || opts.useCase.success_criteria;
+          opts.useCase.expected_outcome = updated.expected_outcome || opts.useCase.expected_outcome;
+          opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
-        noteResults(afterSnap.bodyText);
+        noteResults(afterSnap.bodyText, afterSnap.elements.map((item) => item.name));
         if (performed.suggestion) {
           const sugLabel =
           performed.suggestion.picked

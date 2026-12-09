@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prepareUseCases, siteJourney } from "../lib/goals.ts";
+import { applyTypedQuery, prepareUseCases, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -57,6 +57,46 @@ test("a shop with only a search task is rewritten into add-to-cart", () => {
   assert.equal(shaped[0].title, "Find and add Atomic Habits to the cart");
   assert.match(shaped[0].success_criteria || "", /cart contains Atomic Habits/);
   assert.equal(siteJourney("hotel stays in Goa"), "travel");
+  assert.equal(siteJourney("Book a hotel in Goa"), "travel");
+});
+
+test("a trending book is kept as the subject, and a typed query replaces a matching item", () => {
+  const shaped = prepareUseCases(
+    [
+      {
+        id: "p1u1",
+        persona_id: "p1",
+        title: "Search for a trending fiction book",
+        scenario: "Aarav clicks on a trending book from the homepage.",
+        success_criteria: "The results page displays relevant book listings matching the search term.",
+        expected_outcome: "Results are listed.",
+        task_hints: ["browse the homepage"],
+      },
+    ],
+    "bookstore",
+  );
+  assert.equal(shaped[0].title, "Find and add trending fiction book to the cart");
+  assert.match(shaped[0].scenario || "", /trending fiction book/);
+  assert.match(shaped[0].success_criteria || "", /cart contains trending fiction book/);
+  const generic = prepareUseCases(
+    [
+      {
+        id: "p1u1",
+        persona_id: "p1",
+        title: "Look around the store",
+        scenario: "Aarav is browsing.",
+        success_criteria: "Something is found.",
+        expected_outcome: "A result.",
+        task_hints: [],
+      },
+    ],
+    "bookstore",
+  );
+  assert.equal(generic[0].title, "Find and add a matching item to the cart");
+  const typed = applyTypedQuery(generic[0], "Atomic Habits");
+  assert.equal(typed.title, "Find and add Atomic Habits to the cart");
+  assert.match(typed.success_criteria || "", /Atomic Habits/);
+  assert.match((typed.task_hints || []).join(" "), /search for Atomic Habits/);
 });
 
 test("a travel search is rewritten into opening one listing", () => {

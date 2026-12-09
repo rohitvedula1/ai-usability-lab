@@ -6,16 +6,56 @@ import { taskKind, type TaskKind } from "./evidence.ts";
 export type SiteJourney = "shop" | "travel" | "other";
 
 export function siteJourney(text: string): SiteJourney {
-  if (/\b(hotels?|stays?|oyos?|flights?|accommodation|resort)\b/i.test(text)) return "travel";
-  if (/\b(cart|bookstore|bookshop|books?\b|shop|store|retail|e-?commerce|product)\b/i.test(text)) return "shop";
+  const travel = /\b(hotels?|stays?|oyos?|flights?|resorts?|homestays?)\b/i.test(text);
+  const shop = /\b(bookstore|bookshop|ebooks?|add to cart|shopping cart)\b/i.test(text);
+  if (travel) return "travel";
+  if (shop) return "shop";
   return "other";
 }
 
 export function goalSubject(useCase: { title?: string; scenario?: string; task_hints?: readonly string[] }): string {
-  const blob = `${(useCase.task_hints || []).join(". ")}. ${useCase.title || ""}`;
-  const match = blob.match(/\b(?:search for|look for|find)\s+([^.;]+)/i);
-  if (!match) return "a matching item";
-  return match[1].replace(/\b(and add[\s\S]*|to the cart[\s\S]*|using [\s\S]*)$/i, "").trim() || "a matching item";
+  const title = useCase.title || "";
+  const scenario = useCase.scenario || "";
+  const hints = (useCase.task_hints || []).join(". ");
+  const blob = `${hints}. ${title}. ${scenario}`;
+  const named = blob.match(/\b(?:search for|look for)\s+([A-Z][^.;]+)/);
+  if (named) {
+    const cleaned = trimSubject(named[1]);
+    if (cleaned && !isGenericSubject(cleaned)) return cleaned;
+  }
+  const proper = blob.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/);
+  if (proper && !/^(James Clear|New Delhi|United States)$/.test(proper[1])) return proper[1];
+  const trending = blob.match(/\btrending(?:\s+[a-z0-9]+){0,4}\s+books?\b/i);
+  if (trending) return trending[0].replace(/^(a|an)\s+/i, "");
+  const searched = blob.match(/\b(?:search for|look for|find)\s+([^.;]+)/i);
+  if (searched) {
+    const cleaned = trimSubject(searched[1]);
+    if (cleaned && !isGenericSubject(cleaned)) return cleaned;
+  }
+  return "a matching item";
+}
+
+function trimSubject(value: string): string {
+  return value.replace(/\b(and add[\s\S]*|to the cart[\s\S]*|using [\s\S]*|from the homepage[\s\S]*)$/i, "").replace(/^(a|an)\s+/i, "").trim();
+}
+
+function isGenericSubject(value: string): boolean {
+  return /^(matching item|matching product|item|product|book)$/i.test(value);
+}
+
+/** Once the agent types a real query, replace a generic "matching item" subject. */
+export function applyTypedQuery<U extends { title: string; scenario?: string; success_criteria?: string; expected_outcome?: string; task_hints?: string[] }>(useCase: U, typed: string): U {
+  const subject = typed.trim();
+  if (subject.length < 3 || !/\ba matching item\b/i.test(`${useCase.title} ${(useCase.task_hints || []).join(" ")}`)) return useCase;
+  const swap = (value: string | undefined) => (value || "").replace(/a matching item/gi, subject);
+  return {
+    ...useCase,
+    title: swap(useCase.title),
+    scenario: swap(useCase.scenario),
+    success_criteria: swap(useCase.success_criteria),
+    expected_outcome: swap(useCase.expected_outcome),
+    task_hints: (useCase.task_hints || []).map((hint) => swap(hint)),
+  };
 }
 
 type GoalFields = {
@@ -47,6 +87,9 @@ function asCart<U extends GoalFields>(useCase: U): U {
   return {
     ...useCase,
     title: `Find and add ${subject} to the cart`,
+    scenario: useCase.scenario
+      ? `${useCase.scenario.replace(/\s+$/, "").replace(/\.$/, "")}. The goal is to find ${subject} and add it to the cart, before checkout.`
+      : `Find ${subject} and add it to the cart.`,
     success_criteria: `The cart contains ${subject}.`,
     expected_outcome: `The cart shows ${subject}, before checkout.`,
     task_hints: [`search for ${subject}`, "open the result in the same language as the query", "add it to the cart"],

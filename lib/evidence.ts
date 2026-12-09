@@ -25,6 +25,11 @@ export function isAgentProblem(message: string | null | undefined): boolean {
   );
 }
 
+/** A limitation written about the test agent, not about the site. */
+export function isAgentLimitation(text: string): boolean {
+  return /test agent|the agent |our agent|agent encountered|agent limitation|trying to filter|harness|automation|could not click|failed to click/i.test(text);
+}
+
 export function isAgentSideFinding(parts: { title: string; observation: string; why_it_matters?: string }): boolean {
   const blob = `${parts.title}\n${parts.observation}\n${parts.why_it_matters ?? ""}`;
   return /click timeout|timeout on|stale (target|element|node)|locator\.|playwright|step redundancy|search loop|repeated (click|action|attempt)|agent (repeated|clicked|looped|failed)|automation (error|timeout)|test (harness|agent)|our (browser|automation)|element is not (stable|attached)/i.test(
@@ -242,22 +247,31 @@ export function isOtherLanguage(text: string): boolean {
   return OTHER_LANGUAGE.test(text) || OTHER_SCRIPT.test(text);
 }
 
-/** Reject a result click when the card is another language and the query is English. */
-export function resultClickRejection(query: string, label: string, candidates: readonly string[] = []): string | null {
+function compactLabel(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function sameCard(a: string, b: string): boolean {
+  const left = compactLabel(a);
+  const right = compactLabel(b);
+  if (!left || !right) return false;
+  return left === right || (left.length > 16 && right.length > 16 && (left.includes(right) || right.includes(left)));
+}
+
+/**
+ * Reject a click only when this card's own title is another language and a different
+ * same-language card is on the page. `timesRejected` stops the same card being blocked twice.
+ */
+export function resultClickRejection(query: string, label: string, candidates: readonly string[] = [], timesRejected = 0): string | null {
+  if (timesRejected >= 1) return null;
   const wanted = query.trim();
   if (!/[A-Za-z]{3}/.test(wanted) || isOtherLanguage(wanted)) return null;
+  const own = label.trim();
+  if (!isOtherLanguage(own)) return null;
   const needle = wanted.toLowerCase();
-  const extraWords = (name: string) =>
-    name.toLowerCase().replace(needle, "").replace(/[^a-z]+/g, " ").trim().split(/\s+/).filter(Boolean);
-  const sameLanguage = candidates.filter((name) => name.toLowerCase().includes(needle) && !isOtherLanguage(name));
-  const closer = sameLanguage.find((name) => /\((?:exp|english)\)|\benglish\b|\bpaperback\b/i.test(name)) || [...sameLanguage].sort((a, b) => extraWords(a).length - extraWords(b).length)[0];
-  if (isOtherLanguage(label)) {
-    return `“${label.trim().slice(0, 80)}” is another language. Open ${closer ? `“${closer}”` : `the result titled “${wanted}”`} instead.`;
-  }
-  if (closer && closer !== label && extraWords(label).length >= 3 && extraWords(closer).length <= 1) {
-    return `“${label.trim().slice(0, 80)}” is not the closest match to “${wanted}”. Open “${closer}” instead.`;
-  }
-  return null;
+  const alternative = candidates.find((name) => name.toLowerCase().includes(needle) && !isOtherLanguage(name) && !sameCard(name, own));
+  if (!alternative) return null;
+  return `“${own.slice(0, 80)}” is another language. Open “${alternative}” instead.`;
 }
 
 export interface ResultIssue {
@@ -266,44 +280,64 @@ export interface ResultIssue {
   severity: number;
 }
 
-/** Concrete problems visible in a results page's text. Layout opinions are not included. */
-export function resultPageIssues(query: string, text: string): ResultIssue[] {
+const LANGUAGE_NAMES = ["Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali", "Marathi", "Gujarati", "Urdu"] as const;
+const SCRIPT_LANGUAGES: [RegExp, string][] = [
+  [/[\u0C00-\u0C7F]/, "Telugu"],
+  [/[\u0B80-\u0BFF]/, "Tamil"],
+  [/[\u0D00-\u0D7F]/, "Malayalam"],
+  [/[\u0900-\u097F]/, "Hindi"],
+];
+
+function isResultCard(name: string, query: string): boolean {
+  const trimmed = name.trim();
+  if (trimmed.length < 8) return false;
+  if (/^(languages?|filters?|sort(?:\s+by)?|navigation|menu|categories)\b/i.test(trimmed)) return false;
+  if (/[₹$€£]\s?\d|\bRs\.?\s?\d/i.test(trimmed)) return true;
+  return Boolean(query) && trimmed.toLowerCase().includes(query.toLowerCase()) && (isOtherLanguage(trimmed) || /no image available/i.test(trimmed));
+}
+
+function languagesIn(text: string): string[] {
+  const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(text));
+  const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(text)).map(([, lang]) => lang);
+  return [...new Set([...named, ...scripts])];
+}
+
+/** Problems on result cards only. A language filter or nav link is not a card. */
+export function resultPageIssues(query: string, cards: readonly string[]): ResultIssue[] {
   const issues: ResultIssue[] = [];
   const name = query.trim() || "the search";
-  if (/no image available/i.test(text)) {
+  const priced = cards.filter((card) => isResultCard(card, query));
+  if (priced.some((card) => /no image available/i.test(card))) {
     issues.push({
       title: "A result has no product image",
-      observation: `The results for “${name}” include a card that says “No Image Available”, so that item cannot be identified from its picture.`,
+      observation: `A result card for “${name}” says “No Image Available”, so that item cannot be identified from its picture.`,
       severity: 3,
     });
   }
-  if (/\b0\.0\b/.test(text) && /rating|rated|stars?/i.test(text)) {
+  if (priced.some((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card))) {
     issues.push({
-      title: "A result shows a 0.0 rating",
-      observation: `The results for “${name}” include an item rated 0.0, which reads as a missing rating rather than a reviewed item.`,
+      title: "A result shows 0.0",
+      observation: `A result card for “${name}” shows 0.0 next to the price.`,
       severity: 2,
     });
   }
   if (/[A-Za-z]{3}/.test(query) && !isOtherLanguage(query)) {
-    const named = ["Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali", "Marathi", "Gujarati", "Urdu"].filter((lang) =>
-      new RegExp(`\\b${lang}\\b`, "i").test(text),
-    );
-    const scripts = [
-      [/[\u0C00-\u0C7F]/, "Telugu"],
-      [/[\u0B80-\u0BFF]/, "Tamil"],
-      [/[\u0D00-\u0D7F]/, "Malayalam"],
-      [/[\u0900-\u097F]/, "Hindi"],
-    ].filter(([pattern]) => (pattern as RegExp).test(text)).map(([, lang]) => lang as string);
-    const langs = [...new Set([...named, ...scripts])];
+    const langs = [...new Set(priced.flatMap((card) => languagesIn(card)))];
     if (langs.length) {
+      const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0);
       issues.push({
         title: "Results include other-language editions",
-        observation: `The search for “${name}” mixes in ${langs.join(", ")} editions, so the list is not only the edition the query asked for.`,
-        severity: 3,
+        observation: `Result cards for “${name}” include ${langs.join(", ")} editions.`,
+        severity: matching.length === 0 ? 3 : 2,
       });
     }
   }
   return issues;
+}
+
+/** @deprecated body-text helper kept for callers that pass a page blob. Prefer card titles. */
+export function resultCardsFromText(text: string): string[] {
+  return [...text.matchAll(/.{0,60}(?:[₹$€£]\s?\d[\d,]*|\bRs\.?\s?\d[\d,]*).{0,20}/g)].map((match) => match[0]);
 }
 
 export type PageStop = "results" | "product" | "cart";
