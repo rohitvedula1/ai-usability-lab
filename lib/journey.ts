@@ -325,6 +325,9 @@ export async function runUseCaseJourney(opts: {
           if (recentKeys.length > 8) recentKeys.shift();
           if (beforeFingerprint !== pageFingerprint(afterSnap)) stuck = "";
         }
+        if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
+          searchedFor = action.text.trim();
+        }
         if (performed.suggestion) {
           const sugLabel =
           performed.suggestion.picked

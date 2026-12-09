@@ -8,6 +8,7 @@ import {
   isAgentProblem,
   isAgentSideFinding,
   isGenericFinding,
+  detailVisible,
   isTransientLoadingFinding,
   resultsVisible,
   specificResultNote,
@@ -114,6 +115,56 @@ test("completion needs a new url, results, or a genuinely different screen", () 
       taskTitle: "Add one book to the cart",
       startText: "Cart (0)",
       endText: "Cart (0) still empty",
+    }),
+    false,
+  );
+  const bookTask = {
+    ...home,
+    taskTitle: "Find and add a bestselling fiction book to the cart",
+    successCriteria: "The cart contains the book.",
+    endUrl: "https://www.bookswagon.com/search-books/atomic-habits",
+    endTitle: "atomic habits",
+    endText: "193 titles found Atomic Habits Telugu Rs 499 Rs 399 rating 0.0 No Image Available",
+  };
+  assert.equal(taskKind({ title: bookTask.taskTitle, successCriteria: bookTask.successCriteria }), "cart");
+  assert.equal(completionSupported(bookTask), false);
+  assert.equal(detailVisible(bookTask.endText, bookTask.endUrl), false);
+  assert.equal(
+    specificResultNote(bookTask.endText, bookTask.endTitle, "Atomic Habits"),
+    "Atomic Habits results loaded with 193 titles found, prices and ratings.",
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      taskTitle: "Find a stay in Goa and open a listing",
+      successCriteria: "The listing shows the price.",
+      endUrl: "https://www.oyorooms.com/search?location=Goa",
+      endText: "80 OYOs in Goa Rs 900 Rs 1200",
+    }),
+    false,
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      taskTitle: "Find a stay in Goa and open a listing",
+      successCriteria: "The listing shows the price.",
+      endUrl: "https://www.oyorooms.com/16064-hotel",
+      endTitle: "Hotel Calangute",
+      endText: "Select room Deluxe Rs 1800 rating 4.4",
+    }),
+    true,
+  );
+  assert.equal(
+    isGenericFinding({
+      title: "Search mixes in other-language editions",
+      observation: "Results for Atomic Habits include Telugu and Tamil editions that do not match the query.",
+    }),
+    false,
+  );
+  assert.equal(
+    isTransientLoadingFinding({
+      title: "A result has no product image",
+      observation: "One Atomic Habits row says No Image Available, so the edition cannot be identified.",
     }),
     false,
   );

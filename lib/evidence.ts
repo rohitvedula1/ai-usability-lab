@@ -67,7 +67,8 @@ export function resultsVisible(text: string): boolean {
   const sample = text.replace(/\s+/g, " ");
   const prices = sample.match(/(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d[\d,]*/gi) || [];
   const counts =
-    /\b\d[\d,]*\s+(?:oyos?|hotels?|results?|properties|products?|items?|listings?|books?|stays)\b/i.test(sample) ||
+    /\b\d[\d,]*\s+(?:oyos?|hotels?|results?|properties|products?|items?|listings?|books?|titles?|stays)\b/i.test(sample) ||
+    /\b\d[\d,]*\s+(?:titles?|items?|results?|products?|books?)\s+found\b/i.test(sample) ||
     /\b(?:showing|we found|found)\s+\d[\d,]*/i.test(sample);
   return prices.length >= 2 || counts;
 }
@@ -98,6 +99,20 @@ export function cartAdvanced(startText: string, endText: string): boolean {
   if (after !== null && after > 0 && (before === null || after > before)) return true;
   const inCart = /\b\d+\s+items?\s+in\s+(?:your\s+)?(?:cart|bag|basket)\b/i;
   return inCart.test(endText) && !inCart.test(startText);
+}
+
+/** A product or listing page, not a results grid that merely has prices. */
+export function detailVisible(text: string, url: string): boolean {
+  if (onResultsGrid(text, url)) return false;
+  if (/\b(add to cart|add to bag|book now|select room|room type|product details|about the (?:book|product)|in stock|out of stock)\b/i.test(text)) return true;
+  return /\/(product|products|dp|hotel|listing|book|books|p)\b/i.test(url) && resultsVisible(text);
+}
+
+function onResultsGrid(text: string, url: string): boolean {
+  const count = resultCount(text);
+  const many = count !== null && Number(count.n.replace(/,/g, "")) >= 5;
+  if (/\/search\b|[?&](?:q|query|search|location)=/i.test(url) && many) return true;
+  return many && !/\b(add to cart|add to bag|book now|select room)\b/i.test(text);
 }
 
 function cartCount(text: string): number | null {
@@ -145,8 +160,8 @@ export function completionSupported(input: CompletionInput): boolean {
   const startHasResults = resultsVisible(`${input.startTitle}\n${input.startText}`.slice(0, 2500));
   const newResults = endHasResults && (!startHasResults || moved || shifted);
   if (kind === "search" || kind === "browse") return newResults;
-  if (kind === "cart") return cartAdvanced(input.startText, input.endText);
-  if (kind === "details") return (moved || shifted) && (endHasResults || /\b(add to cart|book now|select room|room type)\b/i.test(input.endText));
+  if (kind === "cart") return cartAdvanced(input.startText, `${input.endTitle}\n${input.endText}`);
+  if (kind === "details") return (moved || shifted) && detailVisible(`${input.endTitle}\n${input.endText}`, input.endUrl);
   if (!moved && !shifted && !newResults) return false;
   const criteria = (input.successCriteria || "").trim();
   if (criteria) {
@@ -177,6 +192,7 @@ export const PLACEHOLDERS_REMAINED = "The page was still showing skeleton placeh
 /** A finding about a brief skeleton or spinner. A loader that never clears is kept. */
 export function isTransientLoadingFinding(parts: { title: string; observation: string }): boolean {
   const blob = `${parts.title}\n${parts.observation}`;
+  if (/no image available|missing (?:product |book |item )?image|image (?:is )?missing|without an image/i.test(blob)) return false;
   const aboutLoading = /skeleton|shimmer|placeholder|spinner|loading state|lacks status visibility|grey (?:box|card|placeholder)|still loading/i.test(blob);
   if (!aboutLoading) return false;
   const persistent = /never (?:loaded|rendered|appeared)|did not (?:load|render|appear)|didn't (?:load|render)|after the wait|remained (?:blank|empty|a skeleton)|still showing skeleton/i.test(blob);
@@ -187,7 +203,7 @@ const AESTHETIC =
   /cognitive (?:overload|load)|visual (?:hierarchy|clutter|noise|density)|whitespace|too (?:dense|cramped|busy|tight)|densely|nested elements|collapsib|overwhelming|scanab|information overload|tightly|packs?\b[^.]{0,50}\btight|aesthetic|hard to scan|a lot of (?:options|filters|information)/i;
 
 const TASK_IMPACT =
-  /couldn'?t|cannot |unable to|failed to|did not |didn't |does not |doesn't |error|404|410|broken|nothing happened|did nothing|misled|misleading|wrong (?:price|date|result|hotel|listing)|had to |workaround|blocked|prevented|stopped |could not |leaves? [^.]{0,40}empty|not (?:fill|apply|open|load|show)|page (?:said|showed)|please select|select a /i;
+  /couldn'?t|cannot |unable to|failed to|did not |didn't |does not |doesn't |error|404|410|broken|nothing happened|did nothing|misled|misleading|wrong (?:price|date|result|hotel|listing|language|edition)|irrelevant|different language|does not match (?:the )?(?:query|search)|no image available|missing image|0\.0|unrelated (?:edition|result|title)|had to |workaround|blocked|prevented|stopped |could not |leaves? [^.]{0,40}empty|not (?:fill|apply|open|load|show)|page (?:said|showed)|please select|select a /i;
 
 /** Opinion about density or layout that never says what the task could not do. */
 export function isGenericFinding(parts: { title: string; observation: string; why_it_matters?: string; recommendation?: string }): boolean {
@@ -234,7 +250,9 @@ function cleanPlace(raw: string): string | null {
 
 /** A result count such as "114 OYOs in" or "24 hotels". Room, guest, adult, and night numbers are not counts. */
 export function resultCount(text: string): { n: string; noun: string; place: string | null } | null {
-  const re = /\b(\d[\d,]*)\s+(OYOs?|hotels?|results?|properties|products?|items?|listings?|books?)\b(?:\s+in\s+([^,.\n]+))?/gi;
+  const found = text.match(/\b(\d[\d,]*)\s+(titles?|items?|results?|products?|books?|listings?)\s+found\b/i);
+  if (found) return { n: found[1], noun: `${found[2]} found`, place: null };
+  const re = /\b(\d[\d,]*)\s+(OYOs?|hotels?|results?|properties|products?|items?|listings?|books?|titles?|stays)\b(?:\s+in\s+([^,.\n]+))?/gi;
   for (const match of text.matchAll(re)) {
     const noun = match[2];
     if (/^(rooms?|guests?|adults?|nights?|children|kids)$/i.test(noun)) continue;
@@ -248,7 +266,7 @@ export function specificResultNote(endText: string, endTitle: string, searched =
   const sample = `${endTitle} ${endText}`.replace(/\s+/g, " ").trim();
   const count = resultCount(sample);
   const place = placeLabel(searched) || count?.place || null;
-  const prices = /[₹$€£]\s?\d/.test(sample);
+  const prices = /(?:[₹$€£]\s?|\b(?:Rs\.?|INR)\s?)\d/.test(sample);
   const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
   const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
   if (place && count) return `${place} results loaded with ${joinAnd([`${count.n} ${count.noun}`, ...extras])}.`;

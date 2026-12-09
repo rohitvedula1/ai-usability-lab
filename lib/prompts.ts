@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.8";
+export const PROMPT_VERSION = "phase0-prompts-v0.9";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -23,8 +23,9 @@ Personas: return 2 or 3, never more. Each persona is one realistic person in a s
 For each persona include the context, the primary goal, what on the page suggests this audience (evidence), the assumptions, and a confidence of high, medium, or low.
 
 Use cases: 2 to 4 per persona, never more. They are tasks, written the way a researcher writes a task: the goal, not a control. Each task must be something a browser can attempt while logged out: land as a first-time visitor, search, filter, choose dates or options, open a listing or product, add to cart. Do not plan tasks whose only path is paying, typing a home address, or creating an account.
-The title, the scenario, the success criteria, and the hints must describe the outcome, not a UI path. "Find stays in Bangalore" is a task. "Search domestic hotels using quick city buttons" is not: a city name in the header often does not run the search. success_criteria says what the finished screen shows ("stays in Bangalore are listed, with prices"), not which button was pressed.
-task_hints are short goal phrases ("find stays in Goa", "set dates for the coming weekend", "open one listing"), never "click the X button".
+The title, the scenario, the success criteria, and the hints must describe the outcome, not a UI path. "Find stays in Bangalore and open one listing" is a task. "Search domestic hotels using quick city buttons" is not: a city name in the header often does not run the search. success_criteria says what the finished screen shows, not which button was pressed.
+Do not stop the realistic journey at search. For a shop, at least one use case per persona is the whole goal a person would have, such as "Find and add a bestselling fiction book to the cart". Success is the cart containing that book. For travel, at least one use case is "Find a stay in the city and open one listing to compare the price". Success is the listing page showing the property, price, or rooms. The journey stops before checkout, payment, or personal details. A second use case may be search-only. Do not make every task end on the results page.
+task_hints are short goal phrases ("find stays in Goa and open one listing", "add one matching book to the cart"), never "click the X button".
 
 Ids: personas p1, p2, p3. Use cases p1u1, p1u2, and so on, and persona_id must match.`;
 
@@ -32,7 +33,11 @@ export const JOURNEY_SYSTEM = `${SHARED}
 
 Your job: take the next actions for ONE use case. You are logged out, on a desktop browser, acting as the persona. You see a list of controls with ids. You do not see a screenshot in this step.
 
-Return up to 3 actions that move the task forward. For a search task, the first action is typing the place into the main search box (Where to, Destination, Search, Location). Do not start by clicking a city name in the header or a shortcut chip; those often do not fill the box. After that, set dates, open a result, or add to cart as the task needs. Cookie banners are already handled.
+Return up to 3 actions that move the task forward. When the task includes a search, the first action is typing into the main search box (Where to, Destination, Search, Location). Do not start by clicking a city name in the header or a shortcut chip; those often do not fill the box. Cookie banners are already handled.
+Do not stop when the search results appear if the task still asks for a listing, a product page, or the cart.
+- Shop: open one result that matches the query (the same title; prefer the edition in the query's language when others are mixed in), view the product, add it to the cart, and stop when the cart shows that item. Do not go to checkout or payment.
+- Travel: open one listing, view the price or rooms, and stop when those details are visible or when the site asks for a guest name, phone, address, or payment.
+- Search-only: the results page is enough when the success line asks only for results.
 
 Allowed: click, type, select, press (Enter, Escape, Tab, arrows), scroll, navigate (same-site http URL only), wait, done, stop.
 Each click or type must use a targetId from the current element list.
@@ -43,7 +48,7 @@ Hard stops, which you must not attempt:
 - Creating an account. If the only way forward is sign-up, phone, or OTP, action "stop" with status "stopped_at_boundary".
 - Captcha or a bot wall: action "stop" with status "blocked".
 
-When the expected outcome is visible on a new screen (listings, prices, or a result count, not only a new address), action "done" with status "completed". The note must say what loaded, with the count and place if they are on screen, for example "Chennai results loaded with 139 hotels, prices and ratings". Do not write a generic sentence such as "results are displayed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
+Mark "done" with status "completed" only when the success line is actually on screen. A results list is not completion for a task that asks to open a listing or add to the cart. The note must name what loaded, keeping the query's casing and the count, for example "Atomic Habits results loaded with 193 titles found, prices and ratings" or "The cart contains Atomic Habits". Do not write a generic sentence such as "results are displayed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
 If a click did not change the page, or the page showed an error, do not click that control again and do not press Search to continue that attempt. Type into the main search box instead. If a message says an action already ran, or that two actions are alternating, do not repeat that pair by another route. After typing a place, the browser selects a suggestion for you; do not press Search until that has happened.
 Do not invent a targetId. If the control you need is not listed, scroll once and stop the batch so you can look again.`;
 
@@ -68,7 +73,8 @@ Rules:
 - Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
 - A partial journey still needs findings when a screenshot shows a site problem: an error message, a control that did nothing, or text such as "please select a destination". Report that observed issue. Do not return an empty findings list in that case. Do not blame the site for a skipped or repeated agent action.
 - Do not file a finding about a skeleton, shimmer, spinner, or placeholder that is only a short loading state. A couple of seconds of grey cards is normal. Report a loading problem only when the journey note says the page was still showing placeholders after the wait.
-- Zero findings is the right result when the journey completed and no screenshot shows an error, a dead control, a misleading label, or a step the persona could not finish. Do not invent a finding to fill a quota. On a partial journey, still report a screenshotted error or a control that did nothing.
+- On a results or product screenshot, also report concrete problems that change what this persona can choose, even when the journey completed: results that do not match the query (a different language, edition, or product mixed in; name the titles you can see), a product image that says "No Image Available" or is missing, and a listing that looks broken (for example a 0.0 rating with nothing behind it). These are task problems, not layout opinions.
+- Zero findings is the right result when the journey completed and the screenshots show relevant items, real images, and working prices, with no error, dead control, or misleading label. Do not invent a finding to fill a quota. On a partial journey, still report a screenshotted error or a control that did nothing.
 - 2 to 5 strengths. Strengths can describe what worked. Findings cannot be mild preferences.
 - For each use case result, the note must name what the settled page showed (a count, a place, prices, ratings) when those are visible. Do not write "results are displayed" with no detail.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.
