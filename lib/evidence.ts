@@ -35,7 +35,7 @@ export function isAgentProblem(message: string | null | undefined): boolean {
 
 /** A limitation about the test agent. A note that the site repeats a pattern is kept. */
 export function isAgentLimitation(text: string): boolean {
-  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click|journey was stopped|stopped before adding|navigat\w+ back to the homepage|search interaction required|form submission nuances|multiple steps due to)\b/i.test(
+  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click|journey was stopped|stopped before adding|navigat\w+ back to the homepage|search interaction required|form submission nuances|multiple steps due to|agent journey|despite clicking add to cart)\b/i.test(
     text,
   );
 }
@@ -418,11 +418,21 @@ function languagesIn(text: string): string[] {
 export function bookTitleFromCard(card: string): string | null {
   let cleaned = card
     .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\/book\/\S+/gi, "")
+    .replace(/\bcover of\b[\s\S]*$/i, "")
     .replace(/\d+%\s*off/gi, "")
     .replace(/(?:[₹$€£]\s?|\bRs\.?\s?)[\d,.]+/gi, "")
     .replace(/\b\d\.\d\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  const parts = cleaned.split(" ");
+  for (let size = Math.floor(parts.length / 2); size >= 2; size -= 1) {
+    const head = parts.slice(0, size).join(" ");
+    if (head.length >= 8 && cleaned.slice(head.length).includes(head)) {
+      cleaned = head;
+      break;
+    }
+  }
   const words = cleaned.split(" ");
   if (words.length >= 5 && /^[A-Z]\.$/.test(words[words.length - 3] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "")) {
     cleaned = words.slice(0, -3).join(" ");
@@ -479,12 +489,13 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
   const zeroOnPage = /search-books|\/search\b/i.test(url) && /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText);
   if (zeroCards.length || zeroOnPage) {
-    const names = zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)).slice(0, 4);
+    const names = [...new Set(zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 4);
     const home = isHomepage(url);
     const subject = names.length ? joinAnd(names) : home ? "A book card" : `A result card for “${name}”`;
     const verb = names.length > 1 ? "show" : "shows";
+    const many = names.length > 1 || zeroCards.length > 1;
     issues.push({
-      title: "A book card shows 0.0",
+      title: many ? "Book cards show 0.0" : "A book card shows 0.0",
       observation: home ? `${subject} on the homepage ${verb} 0.0 next to the price.` : `${subject} ${verb} 0.0 next to the price.`,
       severity: 2,
     });
@@ -542,11 +553,56 @@ export function upstreamImageUrl(src: string, base = "https://www.bookswagon.com
  * then re-encoded by `/_next/image`, so the DOM alt stays "Cover of …" and the
  * src does not contain "no-image". The GIF content type is the live signal.
  */
-export function coverPlaceholder(src: string, contentType = "", base = "https://www.bookswagon.com"): boolean {
+export function coverPlaceholder(src: string, contentType = "", base = "https://www.bookswagon.com", file: { magic?: string; length?: number } = {}): boolean {
   const upstream = upstreamImageUrl(src, base) || src;
   const blob = `${src} ${upstream}`;
   if (/no[-_ ]?image|noimage|no_image|image[-_ ]?not[-_ ]?available|placeholder|default[-_ ]?(?:image|cover|book)/i.test(blob)) return true;
-  return /image\/gif/i.test(contentType) && /\/api\/cover\/|\/cover\//i.test(upstream);
+  const coverFile = /\/api\/cover\/|\/cover\//i.test(upstream);
+  if (!coverFile) return false;
+  if (/image\/gif/i.test(contentType) || /^GIF8/i.test(file.magic || "")) return true;
+  return file.length === 81994;
+}
+
+/** A shop search must be a book, not a navigation label such as "Browse Fiction". */
+export function isMenuLabel(value: string): boolean {
+  const text = value.trim().replace(/\s+/g, " ");
+  if (!text) return false;
+  if (/^(browse\s+)?(fiction|non-?fiction|bestsellers?|best\s*sellers?|kids|manga|exams|categories|teens(?:\s*&\s*ya)?|medical(?:\s+exams)?|featured authors|today'?s deal)$/i.test(text)) return true;
+  return /^browse\b/i.test(text) && text.split(/\s+/).length <= 4;
+}
+
+export function changedSearch(typed: string, text: string): { from: string; to: string } | null {
+  const instead = text.match(/showing results for\s+[“"']?(.+?)[”"']?\s+instead of\s+[“"']?([^”"'\n.]+)/i);
+  if (instead) return { to: instead[1].trim(), from: instead[2].trim() };
+  const heading = text.match(/results for\s+[“"']([^”"']+)[”"']/i);
+  if (!heading || !typed.trim()) return null;
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (norm(heading[1]) === norm(typed)) return null;
+  return { to: heading[1].trim(), from: typed.trim() };
+}
+
+export function cartSignal(text: string): "confirmed" | "toast" | "none" {
+  if (/\bgo to cart\b/i.test(text) || /\bcart badge\s+[1-9]/i.test(text)) return "confirmed";
+  if (/added to cart successfully/i.test(text)) return "toast";
+  return "none";
+}
+
+export function cartIsEmpty(text: string): boolean {
+  return /your cart is empty|\bcart is empty\b/i.test(text);
+}
+
+export function cleanStepNote(note: string): string {
+  const cleaned = note.replace(/\s*,?\s*as requested in the scenario\.?/gi, "").replace(/\s{2,}/g, " ").trim();
+  if (cleaned && !/[.!?]$/.test(cleaned) && /[.!?]$/.test(note.trim())) return `${cleaned}.`;
+  return cleaned;
+}
+
+export function unrelatedResult(query: string, title: string): boolean {
+  if (!query.trim() || isMenuLabel(query)) return false;
+  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4);
+  if (!words.length) return false;
+  const hay = title.toLowerCase();
+  return !words.some((word) => hay.includes(word));
 }
 
 export function isProductUrl(url: string): boolean {
@@ -675,7 +731,7 @@ export function placeIssues(steps: IssueStep[], index: number, issues: readonly 
   if (!step?.screenshotId) return;
   const path = step.url.split("?")[0];
   for (const issue of issues) {
-    if (/image/i.test(issue.title) && !step.imagesReady) continue;
+    if (/image/i.test(issue.title) && !step.imagesReady && !/no image available/i.test(issue.observation)) continue;
     if (step.imagesReady) {
       for (const prior of steps) {
         if (prior === step || prior.url.split("?")[0] !== path) continue;

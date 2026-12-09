@@ -9,7 +9,14 @@ import {
   cartPageReady,
   cartStepUrl,
   cartSurfaceReady,
+  bookTitleFromCard,
+  cartIsEmpty,
+  cartSignal,
+  changedSearch,
+  cleanStepNote,
   coverPlaceholder,
+  isMenuLabel,
+  unrelatedResult,
   isTransientLoadingLimitation,
   completionSupported,
   abandonsToHome,
@@ -713,6 +720,58 @@ test("a repeated action from the same page state is rejected", () => {
   const tried = [{ key, before: home, after: errored }];
   assert.match(repeatRejection(tried, key, errored) || "", /different control/);
   assert.equal(repeatRejection(tried, actionKey({ type: "type", targetId: "e9", text: "Bangalore", label: "Where to?" }), errored), null);
+});
+
+test("a menu label is not a book to search for", () => {
+  assert.equal(isMenuLabel("Browse Fiction"), true);
+  assert.equal(isMenuLabel("Fiction"), true);
+  assert.equal(isMenuLabel("Bestsellers"), true);
+  assert.equal(isMenuLabel("Atomic Habits"), false);
+  const shaped = "Find and add Browse Fiction to the cart";
+  assert.equal(isMenuLabel("Browse Fiction"), true);
+  assert.match(shaped, /Browse Fiction/);
+});
+
+test("a garbled result card keeps one title and drops the author and cover text", () => {
+  const messy = "Stranger Than Fiction Lewis Browne Stranger Than Fiction Cover of Stra, Stranger Than Fiction Lewis Browne Stranger Than Fiction Cover of Stra and Stranger Than Fiction Lewis Browne Stranger Than Fiction Cover of Stra 0.0 ₹2993";
+  assert.equal(bookTitleFromCard(messy), "Stranger Than Fiction");
+  const issues = resultPageIssues(
+    "Browse Fiction",
+    [messy, "Stranger Than Fiction Lewis Browne 0.0 ₹2319", "Stranger Than Fiction Lewis Browne 0.0 ₹2687"],
+    "",
+    "https://www.bookswagon.com/search-books/Browse-Fiction",
+  );
+  const rating = issues.find((issue) => issue.title.includes("0.0"));
+  assert.equal(rating?.title, "Book cards show 0.0");
+  assert.match(rating?.observation || "", /Stranger Than Fiction shows 0\.0/);
+  assert.equal((rating?.observation || "").split("Stranger Than Fiction").length - 1, 1);
+  assert.doesNotMatch(rating?.observation || "", /Lewis|Cover of/);
+});
+
+test("a silent query change is a finding when the site searched for something else", () => {
+  const change = changedSearch(
+    "Browse Fiction",
+    'Explore Results For "Browne Fiction" Showing results for browne fiction instead of "Browse Fiction"',
+  );
+  assert.deepEqual(change, { from: "Browse Fiction", to: "browne fiction" });
+  assert.equal(changedSearch("Atomic Habits", "Showing results for Atomic Habits"), null);
+});
+
+test("a success toast followed by an empty cart is a site problem", () => {
+  assert.equal(cartSignal("Added to cart successfully! Add To Cart"), "toast");
+  assert.equal(cartSignal("Go to Cart cart badge 1"), "confirmed");
+  assert.equal(cartIsEmpty("Your Cart is Empty Continue Shopping"), true);
+  assert.equal(isAgentLimitation("Agent journey resulted in an empty cart despite clicking Add To Cart."), true);
+  assert.equal(cleanStepNote("Submit the search for Browse Fiction as requested in the scenario."), "Submit the search for Browse Fiction.");
+  assert.equal(unrelatedResult("Atomic Habits", "Self-Editing for Fiction Writers, Second Edition"), true);
+  assert.equal(unrelatedResult("Atomic Habits", "Atomic Habits (Tamil)"), false);
+});
+
+test("a missing cover is recognized from the image bytes, not only the filename", () => {
+  const src = "https://www.bookswagon.com/api/cover/1/9780000000000.jpg";
+  assert.equal(coverPlaceholder(src, "image/jpeg", src, { magic: "GIF89a", length: 1200 }), true);
+  assert.equal(coverPlaceholder(src, "image/jpeg", src, { length: 81994 }), true);
+  assert.equal(coverPlaceholder(src, "image/jpeg", src, { magic: "\xff\xd8\xff", length: 40000 }), false);
 });
 
 test("gemini schema for discovery is an object and has no $schema wrapper", () => {

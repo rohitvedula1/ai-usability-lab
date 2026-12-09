@@ -408,7 +408,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .slice(0, 80);
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .slice(0, 8);
+      .slice(0, 16);
     const visibleCards: string[] = [];
     for (const link of Array.from(document.querySelectorAll("a"))) {
       if (!visible(link)) continue;
@@ -420,9 +420,11 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       if (text.length < 8 || text.length > 220) continue;
       if (!/[₹$€£]|\bRs\.?\s?\d/i.test(text)) continue;
       const heading = link.querySelector("h1, h2, h3");
-      const titleAttr = clean(heading?.getAttribute("title") || "");
-      const alt = clean(link.querySelector("img")?.getAttribute("alt") || "");
-      const card = clean(`${text} ${titleAttr} ${alt} ${link instanceof HTMLAnchorElement ? link.pathname : ""}`);
+      const headingText = clean(heading?.textContent || heading?.getAttribute("title") || "");
+      const rating = (text.match(/\b\d\.\d\b/) || [])[0] || "";
+      const price = (text.match(/(?:[₹$€£]|\bRs\.?\s?)[\d,.]+/) || [])[0] || "";
+      const path = link instanceof HTMLAnchorElement ? link.pathname : "";
+      const card = clean(`${headingText || text} ${rating} ${price} ${path}`);
       if (visibleCards.includes(card)) continue;
       visibleCards.push(card);
       if (visibleCards.length >= 24) break;
@@ -497,8 +499,12 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
         try {
           const host = new URL(upstream).hostname;
           if (await hostIsPublic(host)) {
-            const response = await page.request.fetch(upstream, { method: "HEAD", timeout: 4_000 });
-            missing = coverPlaceholder(upstream, response.headers()["content-type"] || "", page.url());
+            const response = await page.request.fetch(upstream, { timeout: 8_000 });
+            const bytes = Buffer.from(await response.body());
+            missing = coverPlaceholder(upstream, response.headers()["content-type"] || "", page.url(), {
+              magic: bytes.subarray(0, 6).toString("ascii"),
+              length: bytes.length,
+            });
           }
         } catch {
           missing = false;

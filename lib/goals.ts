@@ -1,7 +1,7 @@
 // When a run keeps only one task, it must be the realistic journey, not the
 // search-only task the model happened to list first.
 
-import { taskKind, type TaskKind } from "./evidence.ts";
+import { bookTitleFromCard, isMenuLabel, taskKind, type TaskKind } from "./evidence.ts";
 
 export type SiteJourney = "shop" | "travel" | "other";
 
@@ -60,7 +60,7 @@ export function applyTypedQuery<U extends { title: string; scenario?: string; su
   const subject = typed.trim();
   const current = goalSubject(useCase);
   const phrase = genericPhrase(useCase.title) || current;
-  const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current);
+  const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current) || isMenuLabel(current);
   if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
   const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
   const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
@@ -104,8 +104,7 @@ export function shopScenario(subject: string): string {
   return dropDoubleArticle(`Search for ${subject}, open a result, and add it to the cart.`);
 }
 
-function asCart<U extends GoalFields>(useCase: U): U {
-  const subject = goalSubject(useCase);
+function asCart<U extends GoalFields>(useCase: U, subject = goalSubject(useCase)): U {
   return {
     ...useCase,
     title: dropDoubleArticle(`Find and add ${subject} to the cart`),
@@ -128,8 +127,20 @@ function asListing<U extends GoalFields>(useCase: U): U {
   };
 }
 
+/** A menu label or a vague description is not the book to search for. */
+export function concreteShopSubject(subject: string, catalog: readonly string[] = [], siteText = ""): string {
+  const named = subject.trim();
+  if (named && !isMenuLabel(named)) return named;
+  for (const card of catalog) {
+    const title = bookTitleFromCard(card);
+    if (title && !isMenuLabel(title) && title.split(/\s+/).filter(Boolean).length >= 2) return title;
+  }
+  if (/book/i.test(siteText)) return "Atomic Habits";
+  return named || "a matching item";
+}
+
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */
-export function prepareUseCases<U extends GoalFields & { persona_id: string }>(useCases: readonly U[], siteText: string): U[] {
+export function prepareUseCases<U extends GoalFields & { persona_id: string }>(useCases: readonly U[], siteText: string, catalog: readonly string[] = []): U[] {
   const site = siteJourney(siteText);
   const groups = new Map<string, U[]>();
   for (const useCase of useCases) {
@@ -141,7 +152,16 @@ export function prepareUseCases<U extends GoalFields & { persona_id: string }>(u
   for (const list of groups.values()) {
     let ranked = [...list].sort((a, b) => rank(b, site) - rank(a, site));
     if (site === "shop" && !ranked.some((useCase) => kindOf(useCase) === "cart") && ranked[0]) {
-      ranked = [asCart(ranked[0]), ...ranked.slice(1)];
+      ranked = [asCart(ranked[0], concreteShopSubject(goalSubject(ranked[0]), catalog, siteText)), ...ranked.slice(1)];
+    }
+    if (site === "shop") {
+      ranked = ranked.map((useCase) => {
+        if (kindOf(useCase) !== "cart") return useCase;
+        const raw = goalSubject(useCase);
+        if (!isMenuLabel(raw)) return useCase;
+        const subject = concreteShopSubject(raw, catalog, siteText);
+        return subject === raw ? useCase : asCart(useCase, subject);
+      });
     }
     if (site === "travel" && !ranked.some((useCase) => kindOf(useCase) === "details") && ranked[0]) {
       ranked = [asListing(ranked[0]), ...ranked.slice(1)];

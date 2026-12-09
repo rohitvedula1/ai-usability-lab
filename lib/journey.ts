@@ -27,11 +27,17 @@ import {
   abandonsToHome,
   foreignEdition,
   isProductUrl,
+  cartIsEmpty,
+  cartSignal,
+  changedSearch,
+  cleanStepNote,
   directProductJump,
   editionPhrase,
+  isMenuLabel,
   productFailureNote,
   resultsPageSeen,
   searchSubmitBlock,
+  unrelatedResult,
   userStepNote,
   withLanguageTokens,
   wrongEditionNote,
@@ -156,7 +162,7 @@ export async function runUseCaseJourney(opts: {
   let actionsDone = 0;
 
   const push = (step: Omit<JourneyStep, "index">) => {
-    steps.push({ index: steps.length + 1, ...step });
+    steps.push({ index: steps.length + 1, ...step, note: cleanStepNote(step.note || "") });
   };
 
   let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
@@ -184,8 +190,11 @@ export async function runUseCaseJourney(opts: {
     }
     if (decision === "capture-error") loadFailure = productLoadError(pageText(probe)) || "We could not load this book";
     if (isHomepage(page.url())) {
+      for (let attempt = 0; attempt < 3 && (await blankCoversInView(page).catch(() => 0)) > 0; attempt += 1) {
+        await settlePage(page, 6_000).catch(() => {});
+        await page.waitForTimeout(500);
+      }
       await pauseHero(page).catch(() => {});
-      if ((await blankCoversInView(page).catch(() => 0)) > 0) return null;
     }
     if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
     const jpeg = await shoot(page);
@@ -242,6 +251,8 @@ export async function runUseCaseJourney(opts: {
     let returnedForEdition = false;
     let productFailure = "";
     let addedForeign: string | null = null;
+    let cartLost = false;
+    let sawAddToast = false;
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
     const languageRejects = new Map<string, number>();
@@ -270,7 +281,23 @@ export async function runUseCaseJourney(opts: {
       snap.visibleCards.length ? snap.visibleCards : snap.elements.filter((item) => item.inView).map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
       lastSettle.imagesReady,
     );
+    const waitForAdd = async (): Promise<"confirmed" | "toast" | "none"> => {
+      const started = Date.now();
+      let toast = false;
+      while (Date.now() - started < 8_000) {
+        const text = (await snapshotPage(page).catch(() => startSnap)).bodyText;
+        const signal = cartSignal(text);
+        if (signal === "confirmed") return "confirmed";
+        if (signal === "toast") toast = true;
+        await page.waitForTimeout(300);
+      }
+      return toast ? "toast" : "none";
+    };
     const openCart = async (): Promise<boolean> => {
+      if (!/\/cart\b/i.test(page.url())) {
+        const signal = await waitForAdd();
+        if (signal === "none") return false;
+      }
       if (/\/cart\b/i.test(page.url())) return true;
       const clicked = await page
         .evaluate(() => {
@@ -294,8 +321,34 @@ export async function runUseCaseJourney(opts: {
       if (!clicked) return false;
       await page.waitForURL((url) => /\/cart\b/i.test(url.pathname), { timeout: 8_000 }).catch(() => {});
       await settleCart(page).catch(() => {});
+      let empty = cartIsEmpty((await snapshotPage(page).catch(() => startSnap)).bodyText);
+      if (empty) {
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+        await settleCart(page).catch(() => {});
+        empty = cartIsEmpty((await snapshotPage(page).catch(() => startSnap)).bodyText);
+      }
       lastSettle = await settlePage(page).catch(() => lastSettle);
       const shot = await capture(`${opts.useCase.id} opened the cart`, true);
+      if (empty && shot) {
+        cartLost = true;
+        status = "partial";
+        notes = "The page said the item was added, but the cart is empty.";
+        push({
+          action: "click",
+          target: "Go to Cart",
+          note: "Opened the cart.",
+          url: page.url(),
+          screenshotId: shot,
+          problem: null,
+          agentIssue: false,
+          resultIssues: [{
+            title: "The item did not stay in the cart",
+            observation: "The page said “Added to cart successfully!”, but the cart page says the cart is empty.",
+            severity: 4,
+          }],
+        });
+        return false;
+      }
       push({
         action: "click",
         target: "Go to Cart",
@@ -424,6 +477,9 @@ export async function runUseCaseJourney(opts: {
         let offPage: string | null = null;
         const cartTask = taskKind(taskEvidence(opts.useCase)) === "cart";
         const searchBox = element && (element.tag === "input" || element.tag === "textarea" || element.role === "searchbox" || element.type === "search");
+        if (action.type === "type" && shopTask && isMenuLabel(action.text || "")) {
+          offPage = `“${action.text}” is a menu label, not a book. Type a book title or author shown on the site.`;
+        }
         if (action.type === "click" && !searchedFor && cartTask && element && !searchBox) {
           offPage = `Start by typing the book into the search box. Do not open a homepage item first.`;
         }
@@ -505,11 +561,18 @@ export async function runUseCaseJourney(opts: {
           break;
         }
         const beforeFingerprint = fingerprint;
+        const cartClick = action.type === "click" && Boolean(element) && (/go to cart|shopping cart/i.test(element?.name || "") || /\/cart\/?$/.test(element?.href || ""));
+        if (cartClick && shopTask && !/\/cart\b/i.test(page.url())) {
+          const signal = await waitForAdd();
+          if (signal !== "none") sawAddToast = true;
+        }
         const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
         page = performed.page;
         let buttonSpinning = false;
         if (action.type === "click" && /\badd to cart\b/i.test(performed.label)) {
           await settleAddToCart(page).catch(() => {});
+          const signal = await waitForAdd();
+          if (signal !== "none") sawAddToast = true;
           buttonSpinning = await addToCartSpinning(page).catch(() => false);
         }
         if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label)) {
@@ -560,7 +623,7 @@ export async function runUseCaseJourney(opts: {
           if (recentKeys.length > 8) recentKeys.shift();
           if (beforeFingerprint !== pageFingerprint(afterSnap)) stuck = "";
         }
-        if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
+        if (action.type === "type" && action.text?.trim() && element && isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText }) && !isMenuLabel(action.text || "")) {
           searchedFor = action.text.trim();
           const previousTitle = opts.useCase.title;
           const updated = applyTypedQuery(opts.useCase, searchedFor);
@@ -603,6 +666,59 @@ export async function runUseCaseJourney(opts: {
           embeddedLanguage: afterSnap.embeddedLanguage,
         });
         if (edition && steps[steps.length - 1]) steps[steps.length - 1].note = alignStepNote(steps[steps.length - 1].note, edition, searchedFor);
+        const correction = changedSearch(searchedFor, afterSnap.bodyText);
+        if (correction && steps[steps.length - 1]?.screenshotId && /search/i.test(page.url())) {
+          const issue = {
+            title: "The site changed the search",
+            observation: `The site searched for “${correction.to}” instead of “${correction.from}”, so the books on the page are not the ones that were typed.`,
+            severity: 3,
+          };
+          const current = steps[steps.length - 1].resultIssues || [];
+          if (!current.some((item) => item.title === issue.title)) steps[steps.length - 1].resultIssues = [...current, issue];
+        }
+        if (isProductUrl(page.url()) && afterSnap.placeholderCovers.length && steps[steps.length - 1]?.screenshotId) {
+          const issue = {
+            title: "The product image is missing",
+            observation: `The product page for “${afterSnap.productTitle || searchedFor || "this book"}” shows “No Image Available”.`,
+            severity: 2,
+          };
+          const current = steps[steps.length - 1].resultIssues || [];
+          if (!current.some((item) => item.title === issue.title)) steps[steps.length - 1].resultIssues = [...current, issue];
+        }
+        if (cartSignal(afterSnap.bodyText) !== "none") sawAddToast = true;
+        if (shopTask && sawAddToast && /\/cart\b/i.test(page.url()) && cartIsEmpty(afterSnap.bodyText)) {
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+          await settleCart(page).catch(() => {});
+          lastSettle = await settlePage(page).catch(() => lastSettle);
+          const again = await snapshotPage(page).catch(() => afterSnap);
+          const stillEmpty = cartIsEmpty(again.bodyText);
+          const reshot = await capture(`${opts.useCase.id} cart after reload`, true);
+          if (steps[steps.length - 1] && reshot) steps[steps.length - 1].screenshotId = reshot;
+          if (stillEmpty) {
+            cartLost = true;
+            status = "partial";
+            notes = "The page said the item was added, but the cart is empty.";
+            if (steps[steps.length - 1]) {
+              const current = steps[steps.length - 1].resultIssues || [];
+              if (!current.some((item) => item.title === "The item did not stay in the cart")) {
+                steps[steps.length - 1].resultIssues = [...current, {
+                  title: "The item did not stay in the cart",
+                  observation: "The page said “Added to cart successfully!”, but the cart page says the cart is empty.",
+                  severity: 4,
+                }];
+              }
+            }
+          }
+        }
+        if (isProductUrl(page.url()) && unrelatedResult(searchedFor, afterSnap.productTitle) && !edition) {
+          stuck = `“${afterSnap.productTitle}” does not match “${searchedFor}”. Go back and open a result whose title matches the search.`;
+          if (!returnedForEdition) {
+            returnedForEdition = true;
+            await page.goBack({ timeout: 8_000 }).catch(() => {});
+            replan = true;
+            break;
+          }
+        }
         if (edition && /\/(book|product|p)\b/i.test(page.url())) {
           const alreadyInCart = cartAdvanced(startSnap.bodyText, afterSnap.bodyText) || cartPageReady(afterSnap.bodyText, page.url());
           if (alreadyInCart) addedForeign = edition;
@@ -705,7 +821,11 @@ export async function runUseCaseJourney(opts: {
       ...taskEvidence(opts.useCase),
       stillLoading: lastSettle.stillLoading,
     });
-    if (status !== "completed" && shopTask && cartPageReady(`${endSnap.title}\n${endSnap.bodyText}`, page.url())) {
+    if (cartLost) {
+      status = "partial";
+      notes = "The page said the item was added, but the cart is empty.";
+    }
+    if (!cartLost && status !== "completed" && shopTask && cartPageReady(`${endSnap.title}\n${endSnap.bodyText}`, page.url()) && !cartIsEmpty(endSnap.bodyText)) {
       status = "completed";
       evidenced = true;
     }

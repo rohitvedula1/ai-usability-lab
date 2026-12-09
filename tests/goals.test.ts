@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTypedQuery, prepareUseCases, shopScenario, siteJourney } from "../lib/goals.ts";
+import { applyTypedQuery, concreteShopSubject, prepareUseCases, shopScenario, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -161,4 +161,27 @@ test("a travel search is rewritten into opening one listing", () => {
   } finally {
     delete process.env.MAX_USE_CASES_PER_PERSONA;
   }
+});
+
+test("a shop task named after a menu label uses a book from the homepage", () => {
+  const subject = concreteShopSubject("Browse Fiction", ["Belonging: A Journey of Love Sonia Gandhi 4.6 ₹896"], "book store");
+  assert.equal(subject, "Belonging: A Journey of Love");
+  assert.equal(concreteShopSubject("Fiction", [], "book store"), "Atomic Habits");
+  const shaped = prepareUseCases(
+    [
+      {
+        id: "p1u2",
+        persona_id: "p1",
+        title: "Find and add Browse Fiction to the cart",
+        scenario: "Search for Browse Fiction and add it to the cart.",
+        success_criteria: "The cart shows the item.",
+        expected_outcome: "The item is in the cart.",
+        task_hints: ["search for Browse Fiction"],
+      },
+    ],
+    "bookstore",
+    ["The Midnight Library Matt Haig 4.5 ₹499"],
+  );
+  assert.equal(shaped[0].title, "Find and add The Midnight Library to the cart");
+  assert.doesNotMatch(shaped[0].title, /Browse Fiction/);
 });

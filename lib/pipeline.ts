@@ -123,18 +123,23 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const page = await safe.context.newPage();
     const opened = await gotoWithRetry(page, target.toString());
     await dismissOverlays(page);
-    await settlePage(page).catch(() => {});
-    await pauseHero(page);
     let snap = await snapshotPage(page);
-    if ((await blankCoversInView(page)) === 0) {
-      const first = await shoot(page);
-      await addShot(first, "Landing page, first screen", snap.url, null);
+    for (let attempt = 0; attempt < 3 && (await blankCoversInView(page)) > 0; attempt += 1) {
+      await settlePage(page, 8_000).catch(() => {});
+      await page.waitForTimeout(600);
     }
-    await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
-    await settlePage(page).catch(() => {});
-    await pauseHero(page);
     snap = await snapshotPage(page);
-    const second = (await blankCoversInView(page)) === 0 ? await shoot(page) : Buffer.alloc(0);
+    await pauseHero(page);
+    const first = await shoot(page);
+    if (first.length) await addShot(first, "Landing page, first screen", snap.url, null);
+    await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
+    for (let attempt = 0; attempt < 3 && (await blankCoversInView(page)) > 0; attempt += 1) {
+      await settlePage(page, 8_000).catch(() => {});
+      await page.waitForTimeout(600);
+    }
+    snap = await snapshotPage(page);
+    await pauseHero(page);
+    const second = await shoot(page);
     if (second.length) {
       const id = await addShot(second, "Landing page, one screen down", snap.url, null);
       belowFoldCards = { id, url: snap.url, cards: snap.visibleCards };
@@ -178,6 +183,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const shaped = prepareUseCases(
       discovered.data.use_cases.map((useCase) => ({ ...useCase, task_hints: useCase.task_hints ?? [] })),
       `${product.category} ${product.value_proposition} ${product.core_flows.join(" ")}`,
+      snap.visibleCards,
     );
     const bounded = enforcePersonaUseCaseLimits(discovered.data.personas, shaped);
     if (bounded.personas.length === 0 || bounded.useCases.length === 0) {

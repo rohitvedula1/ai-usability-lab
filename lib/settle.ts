@@ -92,14 +92,26 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
 export async function pauseHero(page: Page): Promise<void> {
   await page
     .evaluate(() => {
-      for (const track of Array.from(document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex"))) {
-        const el = track as HTMLElement;
-        el.style.transition = "none";
-        el.style.transform = "translate3d(0px, 0px, 0px)";
+      const win = window as Window & { __aulHero?: number; __aulHeroWatch?: MutationObserver };
+      const tracks = () => Array.from(document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex")) as HTMLElement[];
+      let locking = false;
+      const lock = () => {
+        if (locking) return;
+        locking = true;
+        for (const el of tracks()) {
+          el.style.setProperty("transition", "none", "important");
+          el.style.setProperty("transform", "translate3d(0px, 0px, 0px)", "important");
+        }
+        locking = false;
+      };
+      lock();
+      if (!win.__aulHero) win.__aulHero = window.setInterval(lock, 16);
+      if (!win.__aulHeroWatch) {
+        win.__aulHeroWatch = new MutationObserver(lock);
+        for (const el of tracks()) win.__aulHeroWatch.observe(el, { attributes: true, attributeFilter: ["style"] });
       }
     })
     .catch(() => {});
-  await page.waitForTimeout(150);
 }
 
 /** A suggestion popup that is still grey bars, not real options. */
@@ -134,18 +146,11 @@ export async function dismissSkeletonSuggestion(page: Page): Promise<void> {
 export async function blankCoversInView(page: Page): Promise<number> {
   return page
     .evaluate(() => {
-      const shown = (el: Element) => {
-        const style = getComputedStyle(el);
-        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
-        const rect = el.getBoundingClientRect();
-        return rect.width > 8 && rect.height > 8;
-      };
       let count = 0;
       for (const img of Array.from(document.images)) {
         const rect = img.getBoundingClientRect();
         if (rect.width < 40 || rect.height < 40 || rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
-        const pulse = img.parentElement?.querySelector("[class*='pulse' i]");
-        if ((pulse && shown(pulse)) || !img.complete || img.naturalWidth === 0) count += 1;
+        if (!img.complete || img.naturalWidth === 0) count += 1;
       }
       return count;
     })
