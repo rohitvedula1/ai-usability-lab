@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { readProductDetails, watchProductPayloads } from "../lib/browser.ts";
+import { foreignEdition, languageFromEmbedded } from "../lib/evidence.ts";
 import { settleCart, settlePage } from "../lib/settle.ts";
 
 test("a skeleton screen is not captured as the result once listings render", async () => {
@@ -105,6 +107,56 @@ test("placeholders that never clear stay marked as still loading", async () => {
     const state = await settlePage(page, 1_200);
     assert.equal(state.stillLoading, true);
     assert.equal(state.settled, false);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("client navigation reads the book language from the response, then from the Product Details tab", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const payloads = watchProductPayloads(page);
+    const record = JSON.stringify({ iSBN13: "9789390085255", publisherName: "Manjul Publishing House Pvt Ltd", language: "Hindi" });
+    await page.route("**/api/product/9789390085255", (route) => route.fulfill({ status: 200, contentType: "application/json", body: record }));
+    await page.route("**/book/atomic-habits-james-clear/9789390085255", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><body>
+          <h1>Atomic Habits: Chote Badlav, Asadharan Parinaam</h1>
+          <button>Add To Cart</button>
+          <script>fetch("/api/product/9789390085255").then(() => { document.body.dataset.loaded = "1"; });</script>
+        </body>`,
+      }),
+    );
+    await page.goto("https://www.bookswagon.com/book/atomic-habits-james-clear/9789390085255");
+    await page.waitForFunction(() => document.body.dataset.loaded === "1");
+    const scripts = await page.evaluate(() => Array.from(document.scripts).map((script) => script.textContent || "").join("\n"));
+    assert.equal(/"language"\s*:\s*"Hindi"/.test(scripts), false);
+    let heard = "";
+    for (let attempt = 0; attempt < 20 && !heard; attempt += 1) {
+      heard = languageFromEmbedded(payloads.read(), "9789390085255") || "";
+      if (!heard) await page.waitForTimeout(50);
+    }
+    assert.equal(heard, "Hindi");
+    assert.equal(foreignEdition("Add To Cart", "Atomic Habits", { title: "Atomic Habits: Chote Badlav, Asadharan Parinaam", embeddedLanguage: heard }), "Hindi");
+
+    await page.setContent(`<!doctype html><body>
+      <h1>Atomic Habits: Chote Badlav, Asadharan Parinaam</h1>
+      <div role="tablist"><button role="tab">Product Details</button></div>
+      <dl id="details" hidden></dl>
+      <script>
+        document.querySelector("[role=tab]").addEventListener("click", () => {
+          const list = document.getElementById("details");
+          list.hidden = false;
+          list.innerHTML = "<dt>Language</dt><dd>Hindi</dd>";
+        });
+      </script>
+    </body>`);
+    const details = await readProductDetails(page);
+    assert.match(details, /Language Hindi/);
+    assert.equal(foreignEdition("Add To Cart", "Atomic Habits", { title: "Atomic Habits: Chote Badlav, Asadharan Parinaam", details }), "Hindi");
   } finally {
     await browser.close();
   }

@@ -1,7 +1,7 @@
 // When a run keeps only one task, it must be the realistic journey, not the
 // search-only task the model happened to list first.
 
-import { bookTitleFromCard, isMenuLabel, taskKind, type TaskKind } from "./evidence.ts";
+import { bookTitleFromCard, isMenuLabel, isSectionHeading, taskKind, type TaskKind } from "./evidence.ts";
 
 export type SiteJourney = "shop" | "travel" | "other";
 
@@ -21,10 +21,10 @@ export function goalSubject(useCase: { title?: string; scenario?: string; task_h
   const named = blob.match(/\b(?:search for|look for)\s+([A-Z][^.;]+)/);
   if (named) {
     const cleaned = trimSubject(named[1]);
-    if (cleaned && !isGenericSubject(cleaned)) return cleaned;
+    if (cleaned && !isGenericSubject(cleaned) && !isMenuLabel(cleaned)) return cleaned;
   }
   const proper = blob.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/);
-  if (proper && !/^(James Clear|New Delhi|United States)$/.test(proper[1])) return proper[1];
+  if (proper && !isMenuLabel(proper[1]) && !/^(James Clear|New Delhi|United States)$/.test(proper[1])) return proper[1];
   const trending = blob.match(/\btrending(?:\s+[a-z0-9]+){0,4}\s+books?\b/i);
   if (trending) return trending[0].replace(/^(a|an)\s+/i, "");
   const searched = blob.match(/\b(?:search for|look for|find)\s+([^.;]+)/i);
@@ -55,12 +55,19 @@ export function genericPhrase(text: string): string | null {
   return match ? match[0] : null;
 }
 
+/** A search task starts at the top of the page, not scrolled to a homepage section. */
+export function shopStartState(start: string): string {
+  if (/scroll|top books|now trending|bw top|bestseller|section/i.test(start)) return "At the top of the homepage, with no account.";
+  return start;
+}
+
 /** Once the agent types a real query, replace a generic "matching item" subject. */
 export function applyTypedQuery<U extends { title: string; scenario?: string; success_criteria?: string; expected_outcome?: string; task_hints?: string[] }>(useCase: U, typed: string): U {
   const subject = typed.trim();
   const current = goalSubject(useCase);
-  const phrase = genericPhrase(useCase.title) || current;
-  const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current) || isMenuLabel(current);
+  const shown = (useCase.title.match(/\b(?:BW\s+Top Books|Top Books|Now Trending|Bestsellers?|Browse Fiction|Featured Authors|Today'?s Deal)\b/i) || [])[0];
+  const phrase = shown || genericPhrase(useCase.title) || current;
+  const generic = isGenericSubject(current) || isGenericSubject(phrase) || /^trending\b/i.test(current) || isMenuLabel(current) || isMenuLabel(phrase) || Boolean(shown);
   if (subject.length < 3 || !generic || useCase.title.toLowerCase().includes(subject.toLowerCase())) return useCase;
   const pattern = new RegExp(`(?:\\b(?:a|an)\\s+)?${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "ig");
   const swap = (value: string | undefined) => dropDoubleArticle((value || "").replace(pattern, subject));
@@ -158,7 +165,7 @@ export function prepareUseCases<U extends GoalFields & { persona_id: string }>(u
       ranked = ranked.map((useCase) => {
         if (kindOf(useCase) !== "cart") return useCase;
         const raw = goalSubject(useCase);
-        if (!isMenuLabel(raw)) return useCase;
+        if (!isMenuLabel(raw) || isSectionHeading(raw)) return useCase;
         const subject = concreteShopSubject(raw, catalog, siteText);
         return subject === raw ? useCase : asCart(useCase, subject);
       });
@@ -166,7 +173,15 @@ export function prepareUseCases<U extends GoalFields & { persona_id: string }>(u
     if (site === "travel" && !ranked.some((useCase) => kindOf(useCase) === "details") && ranked[0]) {
       ranked = [asListing(ranked[0]), ...ranked.slice(1)];
     }
-    prepared.push(...ranked);
+    prepared.push(
+      ...ranked.map((useCase) => {
+        if (site !== "shop" || !("start_state" in useCase)) return useCase;
+        const start = (useCase as GoalFields & { start_state?: string }).start_state;
+        if (!start) return useCase;
+        const next = shopStartState(start);
+        return next === start ? useCase : { ...useCase, start_state: next };
+      }),
+    );
   }
   return prepared;
 }

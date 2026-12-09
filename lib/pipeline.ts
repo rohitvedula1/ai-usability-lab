@@ -19,7 +19,7 @@ import {
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, PLACEHOLDERS_REMAINED, resultPageIssues } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -97,6 +97,9 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
 
   const addShot = async (jpeg: Buffer, label: string, url: string, loadMs: number | null = null): Promise<string> => {
     if (!jpeg.length) return "";
+    const prior = [...buffers.values()];
+    const same = matchingShot(prior, jpeg);
+    if (same >= 0) return [...buffers.keys()][same];
     if (previousShot && identicalShot(previousShot.jpeg, jpeg)) return previousShot.id;
     const id = `S${++shotN}`;
     const file = `${id}.jpg`;
@@ -124,18 +127,18 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const opened = await gotoWithRetry(page, target.toString());
     await dismissOverlays(page);
     let snap = await snapshotPage(page);
-    for (let attempt = 0; attempt < 3 && (await blankCoversInView(page)) > 0; attempt += 1) {
-      await settlePage(page, 8_000).catch(() => {});
-      await page.waitForTimeout(600);
+    for (let attempt = 0; attempt < 2 && (await blankCoversInView(page)) > 0; attempt += 1) {
+      await settlePage(page, 3_000).catch(() => {});
+      await page.waitForTimeout(400);
     }
     snap = await snapshotPage(page);
     await pauseHero(page);
     const first = await shoot(page);
     if (first.length) await addShot(first, "Landing page, first screen", snap.url, null);
     await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
-    for (let attempt = 0; attempt < 3 && (await blankCoversInView(page)) > 0; attempt += 1) {
-      await settlePage(page, 8_000).catch(() => {});
-      await page.waitForTimeout(600);
+    for (let attempt = 0; attempt < 2 && (await blankCoversInView(page)) > 0; attempt += 1) {
+      await settlePage(page, 3_000).catch(() => {});
+      await page.waitForTimeout(400);
     }
     snap = await snapshotPage(page);
     await pauseHero(page);
@@ -501,7 +504,7 @@ function measuredFindings(
             ? `${personaName} could not use this product page while trying to ${inSentence(useCase.title)}.`
             : issue.title.includes("different-language")
               ? `${personaName} added a different-language edition while trying to ${inSentence(useCase.title)}.`
-              : `${personaName} can see this on the ${/homepage/i.test(issue.observation) ? "homepage" : "results page"} while trying to ${inSentence(useCase.title)}.`,
+              : `${personaName} can see this on the ${reportSurface(step.url, issue.observation)} while trying to ${inSentence(useCase.title)}.`,
           recommendation: issue.title.includes("did not load")
             ? "Load the book details, and offer another edition when this one fails."
             : issue.title.includes("image")

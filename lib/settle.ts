@@ -92,23 +92,21 @@ async function probe(page: Page): Promise<{ skeletonCount: number; text: string;
 export async function pauseHero(page: Page): Promise<void> {
   await page
     .evaluate(() => {
-      const win = window as Window & { __aulHero?: number; __aulHeroWatch?: MutationObserver };
+      const win = window as Window & { __aulHero?: number };
       const tracks = () => Array.from(document.querySelectorAll("[data-slot='carousel-content'] > div, [aria-roledescription='carousel'] .flex")) as HTMLElement[];
-      let locking = false;
       const lock = () => {
-        if (locking) return;
-        locking = true;
         for (const el of tracks()) {
           el.style.setProperty("transition", "none", "important");
           el.style.setProperty("transform", "translate3d(0px, 0px, 0px)", "important");
         }
-        locking = false;
       };
       lock();
-      if (!win.__aulHero) win.__aulHero = window.setInterval(lock, 16);
-      if (!win.__aulHeroWatch) {
-        win.__aulHeroWatch = new MutationObserver(lock);
-        for (const el of tracks()) win.__aulHeroWatch.observe(el, { attributes: true, attributeFilter: ["style"] });
+      if (!win.__aulHero) {
+        win.__aulHero = window.setInterval(lock, 50);
+        window.setTimeout(() => {
+          if (win.__aulHero) window.clearInterval(win.__aulHero);
+          win.__aulHero = 0;
+        }, 2_000);
       }
     })
     .catch(() => {});

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTypedQuery, concreteShopSubject, prepareUseCases, shopScenario, siteJourney } from "../lib/goals.ts";
+import { applyTypedQuery, concreteShopSubject, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -184,4 +184,38 @@ test("a shop task named after a menu label uses a book from the homepage", () =>
   );
   assert.equal(shaped[0].title, "Find and add The Midnight Library to the cart");
   assert.doesNotMatch(shaped[0].title, /Browse Fiction/);
+});
+
+test("a section heading is replaced by the typed book, and the task starts at the top", () => {
+  const named = applyTypedQuery(
+    {
+      title: "Find and add Top Books to the cart",
+      scenario: "Search for Top Books and add it to the cart.",
+      success_criteria: "The cart contains Top Books.",
+      expected_outcome: "The cart shows Top Books.",
+      task_hints: ["search for Top Books"],
+    },
+    "Atomic Habits",
+  );
+  assert.equal(named.title, "Find and add Atomic Habits to the cart");
+  assert.match(named.scenario || "", /Search for Atomic Habits/);
+  assert.doesNotMatch(`${named.title} ${named.scenario} ${named.success_criteria}`, /Top Books/);
+  assert.equal(shopStartState("Scrolled down to the 'BW Top Books' section on the home page."), "At the top of the homepage, with no account.");
+  const shaped = prepareUseCases(
+    [
+      {
+        id: "p1u2",
+        persona_id: "p1",
+        title: "Find and add Top Books to the cart",
+        scenario: "Search for Top Books.",
+        start_state: "Scrolled down to the 'BW Top Books' section on the home page.",
+        success_criteria: "The cart shows the item.",
+        expected_outcome: "The item is in the cart.",
+        task_hints: ["search for Top Books"],
+      },
+    ],
+    "bookstore",
+  );
+  assert.equal(shaped[0].start_state, "At the top of the homepage, with no account.");
+  assert.match(shaped[0].title, /Top Books/);
 });

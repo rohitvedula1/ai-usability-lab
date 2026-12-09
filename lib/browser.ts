@@ -3,7 +3,7 @@
 // the target site for navigation, and refuse payment / personal-data posts.
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
-import { coverPlaceholder, upstreamImageUrl } from "./evidence.ts";
+import { COVER_BYTE_CAP, COVER_PROBE_MS, cardNeedsLanguage, coverPlaceholder, coverProbePlan, languageFromEmbedded, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
 import { sameSite } from "./site.ts";
 
@@ -307,8 +307,10 @@ export interface PageSnap {
   elements: ElementSnap[];
   /** Alt text and aria-labels from images. innerText does not include these. */
   imageAlts: string[];
-  /** Visible covers whose file is a placeholder even when the alt is a normal title. */
+  /** Visible covers whose file is a placeholder even when the alt is a normal title. On a product page this is only the main cover. */
   placeholderCovers: string[];
+  /** Placeholder covers in a related-books row, not the main product image. */
+  relatedPlaceholders: string[];
   /** The h1, used as the product title line. */
   productTitle: string;
   /** The Product Details block, which can sit below the first screen. */
@@ -385,9 +387,13 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .map((heading) => clean(heading.textContent))
       .filter((text) => text.length > 1)
       .slice(0, 25);
+    const productPage = /\/book\/|\/product\//i.test(location.pathname);
+    const moreHeading = Array.from(document.querySelectorAll("h2, h3")).find((heading) => /more books|related books|you may also|similar books/i.test(heading.textContent || ""));
+    const moreTop = moreHeading ? moreHeading.getBoundingClientRect().top : Number.POSITIVE_INFINITY;
     const imageNodes = Array.from(document.querySelectorAll("img")).map((img) => {
       const rect = img.getBoundingClientRect();
       const inView = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 24 && rect.height > 24;
+      const role = !productPage ? "card" : rect.height >= 120 && rect.top + rect.height / 2 < moreTop ? "main" : "related";
       return {
         alt: clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")),
         src: (() => {
@@ -399,6 +405,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
           }
         })(),
         inView,
+        role,
       };
     });
     const imageAlts = imageNodes
@@ -408,23 +415,23 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .slice(0, 80);
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .slice(0, 16);
+      .slice(0, 10);
+    const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 24 && rect.height > 12;
     const visibleCards: string[] = [];
     for (const link of Array.from(document.querySelectorAll("a"))) {
-      if (!visible(link)) continue;
-      const rect = link.getBoundingClientRect();
-      if (rect.top >= window.innerHeight || rect.bottom <= 0 || rect.height < 36) continue;
-      const visibleHeight = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
-      if (visibleHeight < rect.height * 0.7) continue;
-      const text = clean(link.innerText);
-      if (text.length < 8 || text.length > 220) continue;
-      if (!/[₹$€£]|\bRs\.?\s?\d/i.test(text)) continue;
+      if (!visible(link) || !(link instanceof HTMLAnchorElement)) continue;
       const heading = link.querySelector("h1, h2, h3");
+      const box = (heading || link).getBoundingClientRect();
+      if (!fullyIn(box)) continue;
+      const text = clean(link.innerText);
+      const priceEl = link.querySelector("[class*='price' i]");
+      const price = clean(priceEl?.textContent || "") || (text.match(/(?:[₹$€£]|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/) || [])[0] || "";
+      if (!price) continue;
       const headingText = clean(heading?.textContent || heading?.getAttribute("title") || "");
-      const rating = (text.match(/\b\d\.\d\b/) || [])[0] || "";
-      const price = (text.match(/(?:[₹$€£]|\bRs\.?\s?)[\d,.]+/) || [])[0] || "";
-      const path = link instanceof HTMLAnchorElement ? link.pathname : "";
-      const card = clean(`${headingText || text} ${rating} ${price} ${path}`);
+      const ratingEl = link.querySelector("[aria-label*='rating' i], [class*='rating' i]");
+      const rating = ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || text).match(/\d\.\d/) || [])[0] || "";
+      const path = link.pathname;
+      const card = clean(`${headingText || text} ${rating} ${price} [[${path} ${heading?.getAttribute("title") || ""} ${link.querySelector("img")?.getAttribute("alt") || ""}]]`);
       if (visibleCards.includes(card)) continue;
       visibleCards.push(card);
       if (visibleCards.length >= 24) break;
@@ -474,47 +481,145 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       coverImages,
     };
   });
-  const placeholderCovers = await placeholderCoverLabels(page, data.coverImages);
-  const { coverImages: _covers, ...rest } = data;
-  return { url: page.url(), ...rest, placeholderCovers };
+  const covers = await placeholderCoverLabels(page, data.coverImages);
+  const visibleCards = await annotateIsbnLanguages(page, data.visibleCards);
+  const { coverImages: _covers, visibleCards: _cards, ...rest } = data;
+  return { url: page.url(), ...rest, visibleCards, placeholderCovers: covers.main, relatedPlaceholders: covers.related };
 }
 
 const coverTypes = new WeakMap<Page, Map<string, boolean>>();
 
-async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string }[]): Promise<string[]> {
+async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string; role: string }[]): Promise<{ main: string[]; related: string[] }> {
   const cache = coverTypes.get(page) || new Map<string, boolean>();
   coverTypes.set(page, cache);
-  const labels: string[] = [];
-  await Promise.all(
-    covers.map(async (cover) => {
-      const upstream = upstreamImageUrl(cover.src, page.url());
-      if (!upstream || !sameSite(upstream, page.url())) return;
-      if (coverPlaceholder(cover.src, "", page.url()) || /no image available/i.test(cover.alt)) {
-        labels.push(cover.alt || "No Image Available");
-        return;
-      }
-      let missing = cache.get(upstream);
-      if (missing === undefined) {
-        missing = false;
-        try {
-          const host = new URL(upstream).hostname;
-          if (await hostIsPublic(host)) {
-            const response = await page.request.fetch(upstream, { timeout: 8_000 });
-            const bytes = Buffer.from(await response.body());
-            missing = coverPlaceholder(upstream, response.headers()["content-type"] || "", page.url(), {
-              magic: bytes.subarray(0, 6).toString("ascii"),
-              length: bytes.length,
-            });
-          }
-        } catch {
-          missing = false;
+  const main: string[] = [];
+  const related: string[] = [];
+  const queue = covers.slice(0, 8);
+  for (let index = 0; index < queue.length; index += 4) {
+    await Promise.all(
+      queue.slice(index, index + 4).map(async (cover) => {
+        const upstream = upstreamImageUrl(cover.src, page.url());
+        if (!upstream || !sameSite(upstream, page.url())) return;
+        const missing = await coverIsPlaceholder(page, cache, upstream);
+        if (!missing && !/no image available/i.test(cover.alt)) return;
+        const label = cover.alt || "No Image Available";
+        if (cover.role === "related") related.push(label);
+        else main.push(label);
+      }),
+    );
+  }
+  return { main, related };
+}
+
+async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstream: string): Promise<boolean> {
+  const known = cache.get(upstream);
+  if (known !== undefined) return known;
+  let missing = false;
+  try {
+    const host = new URL(upstream).hostname;
+    if (await hostIsPublic(host)) {
+      const head = await page.request.fetch(upstream, { method: "HEAD", timeout: COVER_PROBE_MS });
+      const type = head.headers()["content-type"] || "";
+      const length = Number(head.headers()["content-length"] || 0);
+      const plan = coverProbePlan(upstream, type, length, page.url());
+      if (plan === "placeholder") missing = true;
+      else if (plan === "peek") {
+        const response = await page.request.fetch(upstream, { timeout: COVER_PROBE_MS, headers: { Range: "bytes=0-15" } });
+        const full = Number(response.headers()["content-length"] || 0);
+        if (full > COVER_BYTE_CAP) missing = false;
+        else {
+          const bytes = Buffer.from(await response.body()).subarray(0, 16);
+          const total = Number((response.headers()["content-range"] || "").split("/")[1] || full || bytes.length);
+          missing = coverPlaceholder(upstream, response.headers()["content-type"] || type, page.url(), {
+            magic: bytes.toString("ascii"),
+            length: total > COVER_BYTE_CAP ? 0 : total,
+          });
         }
-        cache.set(upstream, missing);
       }
-      if (missing) labels.push(cover.alt || "No Image Available");
+    }
+  } catch {
+    missing = false;
+  }
+  cache.set(upstream, missing);
+  return missing;
+}
+
+const isbnLanguages = new WeakMap<Page, Map<string, string>>();
+
+async function annotateIsbnLanguages(page: Page, cards: string[]): Promise<string[]> {
+  if (!/search-books|\/search\b/i.test(page.url())) return cards;
+  const cache = isbnLanguages.get(page) || new Map<string, string>();
+  isbnLanguages.set(page, cache);
+  const needed = [...new Set(cards.map(cardNeedsLanguage).filter((isbn): isbn is string => Boolean(isbn)))].filter((isbn) => !cache.has(isbn)).slice(0, 6);
+  await Promise.all(
+    needed.map(async (isbn) => {
+      const href = cards.map((card) => (card.match(/\/book\/[^\s\]]+/) || [])[0] || "").find((path) => path.includes(isbn));
+      if (!href) return;
+      try {
+        const url = new URL(href, page.url()).toString();
+        if (!sameSite(url, page.url()) || !(await hostIsPublic(new URL(url).hostname))) return;
+        const response = await page.request.fetch(url, { timeout: COVER_PROBE_MS });
+        const length = Number(response.headers()["content-length"] || 0);
+        if (length > 400_000) return;
+        const body = (await response.text()).slice(0, 200_000);
+        const lang = languageFromEmbedded(body, isbn);
+        if (lang) cache.set(isbn, lang);
+      } catch {
+        cache.set(isbn, "");
+      }
     }),
   );
-  return labels;
+  return cards.map((card) => {
+    const isbn = cardNeedsLanguage(card);
+    const lang = isbn ? cache.get(isbn) : "";
+    return lang ? `${card} [[${lang}]]` : card;
+  });
+}
+
+/** Product records that arrive by fetch, XHR, or an RSC payload after a client navigation. */
+export function watchProductPayloads(page: Page): { read(): string } {
+  const chunks: string[] = [];
+  page.on("response", (response) => {
+    const type = response.headers()["content-type"] || "";
+    const url = response.url();
+    if (response.status() >= 400) return;
+    if (!/json|javascript|html|text|x-component/i.test(type)) return;
+    if (!/book|product|_rsc|search|api/i.test(url)) return;
+    const length = Number(response.headers()["content-length"] || 0);
+    if (length > 400_000) return;
+    void response
+      .text()
+      .then((body) => {
+        if (!/language/i.test(body) || !/97[89]\d{10}/.test(body)) return;
+        if (chunks.reduce((sum, chunk) => sum + chunk.length, 0) > 300_000) return;
+        chunks.push(body.slice(0, 80_000));
+      })
+      .catch(() => {});
+  });
+  return { read: () => chunks.join("\n") };
+}
+
+/** Read the Language row, clicking the Product Details tab when the panel is not in the DOM yet. */
+export async function readProductDetails(page: Page): Promise<string> {
+  const collect = () =>
+    page
+      .evaluate(() => {
+        const rows: string[] = [];
+        for (const term of Array.from(document.querySelectorAll("dt"))) {
+          rows.push(`${term.textContent || ""} ${term.nextElementSibling?.textContent || ""}`);
+        }
+        const blob = rows.join("\n").replace(/\s+/g, " ").trim();
+        if (/language/i.test(blob)) return blob.slice(0, 1500);
+        return "";
+      })
+      .catch(() => "");
+  const current = await collect();
+  if (/language/i.test(current)) return current;
+  await page.getByRole("tab", { name: /product details/i }).click({ timeout: 1_200 }).catch(async () => {
+    await page.getByText(/^product details$/i).first().click({ timeout: 800 }).catch(() => {});
+  });
+  await page.waitForTimeout(250);
+  return collect();
 }
 
 export async function shoot(page: Page): Promise<Buffer> {

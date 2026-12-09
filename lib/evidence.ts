@@ -391,12 +391,16 @@ export interface ResultIssue {
   severity: number;
 }
 
-const LANGUAGE_NAMES = ["Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali", "Marathi", "Gujarati", "Urdu"] as const;
+const LANGUAGE_NAMES = ["Hindi", "Telugu", "Tamil", "Malayalam", "Kannada", "Bengali", "Marathi", "Gujarati", "Punjabi", "Urdu"] as const;
 const SCRIPT_LANGUAGES: [RegExp, string][] = [
   [/[\u0C00-\u0C7F]/, "Telugu"],
   [/[\u0B80-\u0BFF]/, "Tamil"],
   [/[\u0D00-\u0D7F]/, "Malayalam"],
   [/[\u0900-\u097F]/, "Hindi"],
+  [/[\u0A80-\u0AFF]/, "Gujarati"],
+  [/[\u0A00-\u0A7F]/, "Punjabi"],
+  [/[\u0C80-\u0CFF]/, "Kannada"],
+  [/[\u0980-\u09FF]/, "Bengali"],
 ];
 
 function isResultCard(name: string, query: string): boolean {
@@ -417,11 +421,16 @@ function languagesIn(text: string): string[] {
 /** Problems on result cards only. A language filter or nav link is not a card. */
 export function bookTitleFromCard(card: string): string | null {
   let cleaned = card
+    .replace(/\s*\[\[[\s\S]*$/, "")
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/\/book\/\S+/gi, "")
     .replace(/\bcover of\b[\s\S]*$/i, "")
     .replace(/\d+%\s*off/gi, "")
-    .replace(/(?:[₹$€£]\s?|\bRs\.?\s?)[\d,.]+/gi, "")
+    .replace(/([A-Za-z])(\d\.\d)/g, "$1 $2")
+    .replace(/\)(?=[A-Za-z])/g, ") ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/,/g, " ")
+    .replace(/(?:[₹$€£]\s?|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/gi, "")
     .replace(/\b\d\.\d\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -459,8 +468,11 @@ export function languageFromEmbedded(source: string, isbn = ""): string | null {
   const text = source.replace(/\\"/g, '"');
   const found = new Set<string>();
   for (const match of text.matchAll(/"language"\s*:\s*"([A-Za-z]+)"/gi)) {
-    const around = text.slice(Math.max(0, match.index - 4000), match.index + 400);
-    if (isbn && !around.includes(isbn)) continue;
+    const before = text.slice(Math.max(0, match.index - 500), match.index);
+    const after = text.slice(match.index, match.index + 200);
+    const earlier = [...before.matchAll(/97[89]\d{10}/g)];
+    const nearest = earlier.length ? earlier[earlier.length - 1][0] : (after.match(/97[89]\d{10}/) || [])[0] || "";
+    if (isbn && nearest !== isbn) continue;
     found.add(match[1].toLowerCase());
   }
   if (found.size !== 1) return null;
@@ -489,7 +501,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
   const zeroOnPage = /search-books|\/search\b/i.test(url) && /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(pageText);
   if (zeroCards.length || zeroOnPage) {
-    const names = [...new Set(zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 4);
+    const names = [...new Set(zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 8);
     const home = isHomepage(url);
     const subject = names.length ? joinAnd(names) : home ? "A book card" : `A result card for “${name}”`;
     const verb = names.length > 1 ? "show" : "shows";
@@ -563,12 +575,74 @@ export function coverPlaceholder(src: string, contentType = "", base = "https://
   return file.length === 81994;
 }
 
-/** A shop search must be a book, not a navigation label such as "Browse Fiction". */
+/** A homepage block such as "BW Top Books" or "Now Trending", not a book. */
+export function isSectionHeading(value: string): boolean {
+  const text = value.trim().replace(/\s+/g, " ");
+  return /^(?:bw\s+)?(?:top books|now trending|new arrivals?|featured books|trending now|you may also like|more books(?:\s+by\b.*)?)$/i.test(text);
+}
+
+/** A shop search must be a book, not a menu label or a section heading. */
 export function isMenuLabel(value: string): boolean {
   const text = value.trim().replace(/\s+/g, " ");
   if (!text) return false;
+  if (isSectionHeading(text)) return true;
   if (/^(browse\s+)?(fiction|non-?fiction|bestsellers?|best\s*sellers?|kids|manga|exams|categories|teens(?:\s*&\s*ya)?|medical(?:\s+exams)?|featured authors|today'?s deal)$/i.test(text)) return true;
   return /^browse\b/i.test(text) && text.split(/\s+/).length <= 4;
+}
+
+/** Language named beside this ISBN in a product payload. The nearest ISBN wins, so earlier copies of the same number do not count. */
+export function languageNearIsbn(source: string, isbn: string): string | null {
+  if (!isbn) return null;
+  return languageFromEmbedded(source, isbn);
+}
+
+/** A results card that does not already name a language, so the ISBN can be checked. */
+export function cardNeedsLanguage(card: string): string | null {
+  if (languagesIn(card).length) return null;
+  return (card.match(/97[89]\d{10}/) || [])[0] || null;
+}
+
+/** Where a measured finding was seen. A product page is not described as the results page. */
+export function reportSurface(url: string, observation: string): string {
+  if (/homepage/i.test(observation)) return "homepage";
+  if (/product page|related book/i.test(observation) || /\/(?:book|product)\b/i.test(url)) return "product page";
+  return "results page";
+}
+
+/** The main cover and a related-books card are different findings. */
+export function productCoverIssue(input: { mainMissing: boolean; relatedMissing: boolean; title: string }): ResultIssue | null {
+  if (input.mainMissing) {
+    return {
+      title: "The product image is missing",
+      observation: `The product page for “${input.title || "this book"}” shows “No Image Available” in place of the main cover.`,
+      severity: 2,
+    };
+  }
+  if (input.relatedMissing) {
+    return {
+      title: "A related book has no cover",
+      observation: "A card in the related-books row on the product page shows “No Image Available”. The main cover is shown.",
+      severity: 2,
+    };
+  }
+  return null;
+}
+
+/** Reuse an earlier screenshot when the new bytes are the same. */
+export function matchingShot(shots: readonly Uint8Array[], next: Uint8Array): number {
+  return shots.findIndex((shot) => identicalShot(shot, next));
+}
+
+/** Cover probes must not download a full book image. */
+export const COVER_PROBE_MS = 1_500;
+export const COVER_BYTE_CAP = 100_000;
+export const ADD_CONFIRM_MS = 3_000;
+
+export function coverProbePlan(src: string, contentType: string, length: number, base = "https://www.bookswagon.com"): "placeholder" | "real" | "peek" {
+  if (coverPlaceholder(src, contentType, base, { length })) return "placeholder";
+  if (length > COVER_BYTE_CAP) return "real";
+  if (!contentType || /octet-stream/i.test(contentType) || length === 0) return "peek";
+  return "real";
 }
 
 export function changedSearch(typed: string, text: string): { from: string; to: string } | null {

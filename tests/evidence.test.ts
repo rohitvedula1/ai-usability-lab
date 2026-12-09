@@ -9,7 +9,16 @@ import {
   cartPageReady,
   cartStepUrl,
   cartSurfaceReady,
+  ADD_CONFIRM_MS,
+  COVER_BYTE_CAP,
   bookTitleFromCard,
+  cardNeedsLanguage,
+  coverProbePlan,
+  isSectionHeading,
+  languageNearIsbn,
+  matchingShot,
+  productCoverIssue,
+  reportSurface,
   cartIsEmpty,
   cartSignal,
   changedSearch,
@@ -772,6 +781,67 @@ test("a missing cover is recognized from the image bytes, not only the filename"
   assert.equal(coverPlaceholder(src, "image/jpeg", src, { magic: "GIF89a", length: 1200 }), true);
   assert.equal(coverPlaceholder(src, "image/jpeg", src, { length: 81994 }), true);
   assert.equal(coverPlaceholder(src, "image/jpeg", src, { magic: "\xff\xd8\xff", length: 40000 }), false);
+});
+
+test("glued result cards keep each title and drop the author", () => {
+  const cards = [
+    "Atomic Habits (EXP)James Clear0.0₹2993",
+    "Atomic HabitsClear, James0.0₹2319",
+    "The Atomic Habits WorkbookJames Clear0.0₹2687",
+    "Atomic Habits (Punjabi)Harjot Singh0.0₹2100",
+  ];
+  const issues = resultPageIssues("Atomic Habits", cards, "", "https://www.bookswagon.com/search-books/atomic-habits");
+  const rating = issues.find((issue) => issue.title.includes("0.0"));
+  assert.equal(rating?.title, "Book cards show 0.0");
+  assert.match(rating?.observation || "", /Atomic Habits \(EXP\), Atomic Habits, The Atomic Habits Workbook and Atomic Habits \(Punjabi\) show 0\.0/);
+  assert.doesNotMatch(rating?.observation || "", /James|Harjot|Clear/);
+});
+
+test("result languages include the title, the link, and the ISBN payload", () => {
+  const hindi = `{"iSBN13":"9789390085255","language":"Hindi"}`;
+  const gujarati = `{"iSBN13":"9789355437001","language":"Gujarati"}`;
+  const source = `${hindi}\n${gujarati}`;
+  assert.equal(languageNearIsbn("", "9789390085255"), null);
+  assert.equal(languageNearIsbn(source, "9789390085255"), "Hindi");
+  assert.equal(languageNearIsbn(source, "9789355437001"), "Gujarati");
+  const cards = [
+    "Atomic Habits (Malayalam) 4.6 ₹300 [[/book/atomic-habits-malayalam-james-clear/9789391242664]]",
+    "Atomic Habits (Punjabi) 0.0 ₹210 [[/book/atomic-habits-punjabi-james-clear/9789355436511]]",
+    "Atomic Habits 4.8 ₹339 [[/book/atomic-habits-tamil-james-clear/9789388241908]]",
+    "Atomic Habits 4.7 ₹320 [[/book/atomic-habits-telugutelugu-james-clear/9789390085545]]",
+    `Atomic Habits 4.8 ₹339 [[/book/atomic-habits-james-clear/9789390085255 ${languageNearIsbn(source, "9789390085255")}]]`,
+    `Atomic Habits 4.5 ₹280 [[/book/atomic-habits/9789355437001 ${languageNearIsbn(source, "9789355437001")}]]`,
+  ];
+  const issue = resultPageIssues("Atomic Habits", cards, "", "https://www.bookswagon.com/search-books/atomic-habits").find((item) => /other-language/.test(item.title));
+  for (const lang of ["Hindi", "Gujarati", "Tamil", "Malayalam", "Telugu", "Punjabi"]) {
+    assert.match(issue?.observation || "", new RegExp(lang));
+  }
+  assert.equal(cardNeedsLanguage(cards[4]), null);
+  assert.equal(foreignEdition("Add To Cart", "Atomic Habits", { title: "Atomic Habits: Chote Badlav, Asadharan Parinaam", embeddedLanguage: languageNearIsbn(source, "9789390085255") || "" }), "Hindi");
+});
+
+test("a missing related cover is not reported as the main product image", () => {
+  const related = productCoverIssue({ mainMissing: false, relatedMissing: true, title: "Atomic Habits" });
+  assert.equal(related?.title, "A related book has no cover");
+  assert.match(related?.observation || "", /related-books/);
+  assert.doesNotMatch(related?.observation || "", /main cover is missing|in place of the main cover/);
+  const main = productCoverIssue({ mainMissing: true, relatedMissing: true, title: "Atomic Habits" });
+  assert.equal(main?.title, "The product image is missing");
+  assert.equal(reportSurface("https://www.bookswagon.com/book/atomic-habits/9789390085255", related?.observation || ""), "product page");
+  assert.equal(reportSurface("https://www.bookswagon.com/search-books/atomic-habits", "A result card says No Image Available"), "results page");
+});
+
+test("cover probes and confirmation waits stay short", () => {
+  assert.ok(ADD_CONFIRM_MS <= 3_000);
+  assert.ok(COVER_BYTE_CAP <= 100_000);
+  const src = "https://www.bookswagon.com/api/cover/1/9780000000000.jpg";
+  assert.equal(coverProbePlan(src, "image/gif", 81994), "placeholder");
+  assert.equal(coverProbePlan(src, "image/jpeg", 400_000), "real");
+  assert.equal(coverProbePlan(src, "", 0), "peek");
+  assert.equal(matchingShot([Uint8Array.from([1, 2]), Uint8Array.from([3, 4]), Uint8Array.from([1, 2])], Uint8Array.from([1, 2])), 0);
+  assert.equal(isSectionHeading("BW Top Books"), true);
+  assert.equal(isSectionHeading("Now Trending"), true);
+  assert.equal(isSectionHeading("Atomic Habits"), false);
 });
 
 test("gemini schema for discovery is an object and has no $schema wrapper", () => {

@@ -27,6 +27,7 @@ import {
   abandonsToHome,
   foreignEdition,
   isProductUrl,
+  ADD_CONFIRM_MS,
   cartIsEmpty,
   cartSignal,
   changedSearch,
@@ -34,6 +35,8 @@ import {
   directProductJump,
   editionPhrase,
   isMenuLabel,
+  languageFromEmbedded,
+  productCoverIssue,
   productFailureNote,
   resultsPageSeen,
   searchSubmitBlock,
@@ -60,8 +63,10 @@ import {
   gotoWithRetry,
   humanPause,
   newSafeContext,
+  readProductDetails,
   shoot,
   snapshotPage,
+  watchProductPayloads,
   type ElementSnap,
   type PageSnap,
   type SafeContext,
@@ -153,6 +158,7 @@ export async function runUseCaseJourney(opts: {
 }): Promise<JourneyOutcome> {
   const safe = await newSafeContext(opts.browser, opts.pinnedHost);
   let page = await safe.context.newPage();
+  const productPayloads = watchProductPayloads(page);
   const watchDialogs = (target: Page) => target.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
   watchDialogs(page);
   const steps: JourneyStep[] = [];
@@ -190,9 +196,9 @@ export async function runUseCaseJourney(opts: {
     }
     if (decision === "capture-error") loadFailure = productLoadError(pageText(probe)) || "We could not load this book";
     if (isHomepage(page.url())) {
-      for (let attempt = 0; attempt < 3 && (await blankCoversInView(page).catch(() => 0)) > 0; attempt += 1) {
-        await settlePage(page, 6_000).catch(() => {});
-        await page.waitForTimeout(500);
+      for (let attempt = 0; attempt < 2 && (await blankCoversInView(page).catch(() => 0)) > 0; attempt += 1) {
+        await settlePage(page, 3_000).catch(() => {});
+        await page.waitForTimeout(300);
       }
       await pauseHero(page).catch(() => {});
     }
@@ -278,20 +284,41 @@ export async function runUseCaseJourney(opts: {
     };
     noteResults(
       visiblePageText(snap.bodyText, snap.imageAlts, snap.placeholderCovers),
-      snap.visibleCards.length ? snap.visibleCards : snap.elements.filter((item) => item.inView).map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+      snap.visibleCards,
       lastSettle.imagesReady,
     );
     const waitForAdd = async (): Promise<"confirmed" | "toast" | "none"> => {
       const started = Date.now();
       let toast = false;
-      while (Date.now() - started < 8_000) {
-        const text = (await snapshotPage(page).catch(() => startSnap)).bodyText;
+      while (Date.now() - started < ADD_CONFIRM_MS) {
+        const text = await page.evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 2500)).catch(() => "");
         const signal = cartSignal(text);
         if (signal === "confirmed") return "confirmed";
         if (signal === "toast") toast = true;
-        await page.waitForTimeout(300);
+        const remaining = ADD_CONFIRM_MS - (Date.now() - started);
+        if (remaining <= 0) break;
+        await page.waitForTimeout(Math.min(250, remaining));
       }
       return toast ? "toast" : "none";
+    };
+    const editionNow = async (snap: PageSnap): Promise<string | null> => {
+      if (!isProductUrl(page.url())) return null;
+      const isbn = (page.url().match(/97[89]\d{10}/) || [])[0] || "";
+      let embedded = languageFromEmbedded(productPayloads.read(), isbn) || snap.embeddedLanguage;
+      let details = snap.productDetails;
+      if (!embedded) {
+        details = await Promise.race([
+          readProductDetails(page),
+          new Promise<string>((resolve) => setTimeout(() => resolve(details), 2_000)),
+        ]);
+        embedded = languageFromEmbedded(productPayloads.read(), isbn) || embedded;
+      }
+      return foreignEdition(snap.bodyText, searchedFor, {
+        title: snap.productTitle,
+        alts: snap.imageAlts,
+        details,
+        embeddedLanguage: embedded,
+      });
     };
     const openCart = async (): Promise<boolean> => {
       if (!/\/cart\b/i.test(page.url())) {
@@ -508,7 +535,7 @@ export async function runUseCaseJourney(opts: {
         }
         let language: string | null = null;
         if (action.type === "click" && /add to cart/i.test(element?.name || "")) {
-          const edition = foreignEdition(snap.bodyText, searchedFor, { title: snap.productTitle, alts: snap.imageAlts, details: snap.productDetails, embeddedLanguage: snap.embeddedLanguage });
+          const edition = await editionNow(snap);
           if (edition) {
             offPage = `This product is ${editionPhrase(edition)}. Go back and open a different result for “${searchedFor}”.`;
           }
@@ -637,7 +664,7 @@ export async function runUseCaseJourney(opts: {
         rememberLinks(afterSnap.elements);
         noteResults(
           visiblePageText(afterSnap.bodyText, afterSnap.imageAlts, afterSnap.placeholderCovers),
-          afterSnap.visibleCards.length ? afterSnap.visibleCards : afterSnap.elements.filter((item) => item.inView).map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+          afterSnap.visibleCards,
           lastSettle.imagesReady,
         );
         if ((loadFailure && steps[steps.length - 1]?.screenshotId) || productStuck) {
@@ -659,12 +686,7 @@ export async function runUseCaseJourney(opts: {
           replan = true;
           break;
         }
-        const edition = foreignEdition(afterSnap.bodyText, searchedFor, {
-          title: afterSnap.productTitle,
-          alts: afterSnap.imageAlts,
-          details: afterSnap.productDetails,
-          embeddedLanguage: afterSnap.embeddedLanguage,
-        });
+        const edition = await editionNow(afterSnap);
         if (edition && steps[steps.length - 1]) steps[steps.length - 1].note = alignStepNote(steps[steps.length - 1].note, edition, searchedFor);
         const correction = changedSearch(searchedFor, afterSnap.bodyText);
         if (correction && steps[steps.length - 1]?.screenshotId && /search/i.test(page.url())) {
@@ -676,14 +698,16 @@ export async function runUseCaseJourney(opts: {
           const current = steps[steps.length - 1].resultIssues || [];
           if (!current.some((item) => item.title === issue.title)) steps[steps.length - 1].resultIssues = [...current, issue];
         }
-        if (isProductUrl(page.url()) && afterSnap.placeholderCovers.length && steps[steps.length - 1]?.screenshotId) {
-          const issue = {
-            title: "The product image is missing",
-            observation: `The product page for “${afterSnap.productTitle || searchedFor || "this book"}” shows “No Image Available”.`,
-            severity: 2,
-          };
+        const coverIssue = isProductUrl(page.url())
+          ? productCoverIssue({
+              mainMissing: afterSnap.placeholderCovers.length > 0,
+              relatedMissing: afterSnap.relatedPlaceholders.length > 0,
+              title: afterSnap.productTitle || searchedFor || "this book",
+            })
+          : null;
+        if (coverIssue && steps[steps.length - 1]?.screenshotId) {
           const current = steps[steps.length - 1].resultIssues || [];
-          if (!current.some((item) => item.title === issue.title)) steps[steps.length - 1].resultIssues = [...current, issue];
+          if (!current.some((item) => item.title === coverIssue.title)) steps[steps.length - 1].resultIssues = [...current, coverIssue];
         }
         if (cartSignal(afterSnap.bodyText) !== "none") sawAddToast = true;
         if (shopTask && sawAddToast && /\/cart\b/i.test(page.url()) && cartIsEmpty(afterSnap.bodyText)) {
@@ -747,7 +771,7 @@ export async function runUseCaseJourney(opts: {
             const settled = await snapshotPage(page).catch(() => afterSnap);
             noteResults(
               visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts, settled.placeholderCovers || afterSnap.placeholderCovers),
-              settled.elements.map((item) => withLanguageTokens(`${item.name} ${item.href || ""}`)),
+              settled.visibleCards,
               lastSettle.imagesReady,
             );
             const picked = performed.suggestion.picked;
