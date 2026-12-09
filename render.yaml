@@ -1,0 +1,27 @@
+# Render free web service. Chromium is tight on the free instance's memory;
+# concurrency is 1 for that reason. The free disk is ephemeral: reports survive
+# a process restart on the same instance and are lost on a new deploy.
+services:
+  - type: web
+    name: ai-usability-lab
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: BROWSER_LOCALE
+        value: en-IN
+      - key: BROWSER_TIMEZONE
+        value: Asia/Kolkata
+      - key: DATA_DIR
+        value: /tmp/aul-data
+      - key: USE_CASE_CONCURRENCY
+        value: "1"
+      - key: DOCKER
+        value: "1"
+      - key: NODE_ENV
+        value: production

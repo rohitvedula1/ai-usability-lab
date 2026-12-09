@@ -1,0 +1,56 @@
+// The journey planner. The cheap model sees the accessible structure of the
+// page (controls and visible text), not a screenshot, so a full run stays small.
+import type { CallUsage, LLMProvider } from "./llm.ts";
+import { TokenBudget } from "./config.ts";
+import { JOURNEY_SYSTEM, untrusted } from "./prompts.ts";
+import { ActionBatch, type ActionBatch as ActionBatchType } from "./schemas.ts";
+import type { DriverContext, JourneyDriver } from "./journey.ts";
+
+export class LlmJourneyDriver implements JourneyDriver {
+  constructor(
+    private provider: LLMProvider,
+    private budget: TokenBudget,
+    private usage: CallUsage[],
+  ) {}
+
+  async next(ctx: DriverContext): Promise<ActionBatchType> {
+    const controls = ctx.page.elements
+      .slice(0, 50)
+      .map((el) => {
+        const kind = [el.tag, el.type && el.type !== el.tag ? el.type : "", el.role ? `role=${el.role}` : ""].filter(Boolean).join(" ");
+        const where = el.inView ? "" : " below the fold";
+        const href = el.href ? ` -> ${el.href}` : "";
+        return `${el.id} [${kind}] "${el.name}"${href}${where}`;
+      })
+      .join("\n");
+    const history = ctx.history.map((step) => `- ${step.action} ${step.target} at ${step.url}: ${step.result}`).join("\n");
+    const text = [
+      `Persona ${ctx.persona.name} (${ctx.persona.label}).`,
+      ctx.persona.context,
+      `Their goal: ${ctx.persona.primary_goal}`,
+      `Use case ${ctx.useCase.id}: ${ctx.useCase.title}`,
+      `Scenario: ${ctx.useCase.scenario}`,
+      `They start: ${ctx.useCase.start_state}`,
+      `The task is done when: ${ctx.useCase.success_criteria}`,
+      `Hints (goals, not selectors): ${ctx.useCase.task_hints.join("; ") || "(none)"}`,
+      `Actions taken so far: ${ctx.stepCount} of ${ctx.maxSteps}.`,
+      `Recent steps:\n${history || "(none)"}`,
+      untrusted(
+        "current page",
+        [`URL: ${ctx.page.url}`, `Title: ${ctx.page.title}`, `Headings:\n${ctx.page.headings.join("\n") || "(none)"}`, `Controls:\n${controls || "(none)"}`, `Visible text:\n${ctx.page.bodyText.slice(0, 2500)}`].join("\n"),
+      ),
+      "Return JSON with an actions array. Use targetId values from the control list.",
+    ].join("\n\n");
+
+    const result = await this.provider.structured({
+      step: `journey:${ctx.useCase.id}:${ctx.stepCount}`,
+      system: JOURNEY_SYSTEM,
+      text,
+      schema: ActionBatch,
+      maxTokens: 900,
+      budget: this.budget,
+    });
+    this.usage.push(result.usage);
+    return { actions: result.data.actions.slice(0, 3) };
+  }
+}

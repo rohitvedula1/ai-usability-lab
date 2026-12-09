@@ -1,5 +1,4 @@
-// Shared, Zod-validated contracts. Kept free of server-only imports so the
-// UI and a future Phase 1 `packages/shared` can reuse them unchanged.
+// Shared contracts for the Phase 0 usability report. No server-only imports.
 import { z } from "zod";
 
 export const NNG_HEURISTICS = [
@@ -16,9 +15,48 @@ export const NNG_HEURISTICS = [
 ] as const;
 
 export const Confidence = z.enum(["high", "medium", "low"]);
-export const TaskStatus = z.enum(["completed", "partial", "failed", "blocked", "not_attempted"]);
+export const TaskStatus = z.enum([
+  "completed",
+  "partial",
+  "failed",
+  "blocked",
+  "stopped_at_boundary",
+  "not_attempted",
+]);
+export type TaskStatus = z.infer<typeof TaskStatus>;
 
-// ---- Claude step 1: discovery -------------------------------------------
+export const SEVERITY_SCALE = [
+  { level: 1, label: "Cosmetic / visual hygiene" },
+  { level: 2, label: "Minor" },
+  { level: 3, label: "Moderate friction. Many of these mean many hindrances users work around." },
+  { level: 4, label: "Critical" },
+  { level: 5, label: "Blocker. Broken link, dead control, or a page that does not load." },
+] as const;
+
+const Persona = z.object({
+  id: z.string(),
+  name: z.string(),
+  label: z.string(),
+  context: z.string(),
+  primary_goal: z.string(),
+  needs: z.array(z.string()),
+  evidence: z.array(z.string()),
+  assumptions: z.array(z.string()),
+  confidence: Confidence,
+});
+
+const UseCasePlan = z.object({
+  id: z.string(),
+  persona_id: z.string(),
+  title: z.string(),
+  scenario: z.string(),
+  start_state: z.string(),
+  expected_outcome: z.string(),
+  success_criteria: z.string(),
+  /** Goal-level hints for the journey ("search for Goa"), not CSS selectors. */
+  task_hints: z.array(z.string()).optional(),
+});
+
 export const DiscoveryOutput = z.object({
   product_summary: z.object({
     name: z.string(),
@@ -28,41 +66,32 @@ export const DiscoveryOutput = z.object({
     core_flows: z.array(z.string()),
     unknowns: z.array(z.string()),
   }),
-  personas: z.array(
-    z.object({
-      id: z.string(),
-      label: z.string(),
-      context: z.string(),
-      primary_goal: z.string(),
-      needs: z.array(z.string()),
-      evidence: z.array(z.string()),
-      assumptions: z.array(z.string()),
-      confidence: Confidence,
-    }),
-  ),
-  use_cases: z.array(
-    z.object({
-      id: z.string(),
-      persona_id: z.string(),
-      title: z.string(),
-      scenario: z.string(),
-      start_state: z.string(),
-      expected_outcome: z.string(),
-      success_criteria: z.string(),
-      /** Index into the candidate link list to visit for this use case; -1 = landing page only. */
-      page_to_visit_index: z.number().int(),
-    }),
-  ),
+  personas: z.array(Persona),
+  use_cases: z.array(UseCasePlan),
 });
 export type DiscoveryOutput = z.infer<typeof DiscoveryOutput>;
 
-// ---- Claude step 2: evaluation ------------------------------------------
+export const ActionBatch = z.object({
+  actions: z.array(
+    z.object({
+      type: z.enum(["click", "type", "select", "press", "scroll", "navigate", "wait", "done", "stop"]),
+      targetId: z.string().optional(),
+      text: z.string().optional(),
+      key: z.string().optional(),
+      url: z.string().optional(),
+      reason: z.string().optional(),
+      status: TaskStatus.optional(),
+      note: z.string().optional(),
+    }),
+  ),
+});
+export type ActionBatch = z.infer<typeof ActionBatch>;
+
 export const EvaluationOutput = z.object({
   use_case_results: z.array(
     z.object({
       use_case_id: z.string(),
       status: TaskStatus,
-      evidence_screenshot_ids: z.array(z.string()),
       notes: z.string(),
     }),
   ),
@@ -70,7 +99,7 @@ export const EvaluationOutput = z.object({
     z.object({
       title: z.string(),
       detail: z.string(),
-      screenshot_id: z.string(),
+      screenshot_id: z.string().optional(),
     }),
   ),
   findings: z.array(
@@ -93,13 +122,12 @@ export const EvaluationOutput = z.object({
 });
 export type EvaluationOutput = z.infer<typeof EvaluationOutput>;
 
-// ---- Run record shown to the UI -----------------------------------------
 export type Step =
   | "queued"
   | "preflight"
   | "loading_site"
   | "discovering"
-  | "visiting_flows"
+  | "running_journeys"
   | "evaluating"
   | "completed"
   | "blocked"
@@ -113,6 +141,24 @@ export interface Screenshot {
   loadMs: number | null;
 }
 
+export interface JourneyStep {
+  index: number;
+  action: string;
+  target: string;
+  note: string;
+  url: string;
+  screenshotId: string | null;
+  problem: string | null;
+}
+
+export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {
+  status: TaskStatus;
+  statusNotes: string;
+  visitedUrl: string | null;
+  worstSeverity: number | null;
+  steps: JourneyStep[];
+};
+
 export interface Report {
   targetUrl: string;
   finalUrl: string;
@@ -120,25 +166,31 @@ export interface Report {
   model: string;
   durationMs: number;
   viewport: string;
+  locale: string;
+  timezone: string;
+  userAgent: string;
   product: DiscoveryOutput["product_summary"];
   personas: DiscoveryOutput["personas"];
-  useCases: (DiscoveryOutput["use_cases"][number] & {
-    status: z.infer<typeof TaskStatus>;
-    statusNotes: string;
-    visitedUrl: string | null;
-  })[];
-  score: { value: number; band: string; explanation: string };
+  useCases: ReportUseCase[];
+  score: { value: number; band: string; explanation: string; rubric: string; applicable: boolean };
   strengths: EvaluationOutput["strengths"];
   findings: (EvaluationOutput["findings"][number] & { id: string })[];
   limitations: string[];
   screenshots: Screenshot[];
-  usage: { inputTokens: number; outputTokens: number; estimatedCostUsd: number };
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    priceNote: string;
+    calls: { step: string; model: string; inputTokens: number; outputTokens: number; latencyMs: number }[];
+  };
 }
 
 export interface RunRecord {
   id: string;
   url: string;
   step: Step;
+  stepDetail?: string;
   stepLog: { step: Step; at: number; note?: string }[];
   startedAt: number;
   error?: string;

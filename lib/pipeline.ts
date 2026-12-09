@@ -1,233 +1,509 @@
-// Phase 0 usability pipeline:
-// preflight -> load landing page -> Claude discovery -> visit 1-2 flows (read-only)
-// -> Claude evaluation -> score in code -> report.
-import { preflight, UnsafeUrlError } from "./safety.ts";
-import { launchBrowser, newSafeContext, capturePage, candidateLinks, VIEWPORT, type PageCapture } from "./browser.ts";
-import { ClaudeProvider, estimateCost, type CallUsage, type ImageInput, type LLMProvider } from "./llm.ts";
-import { DiscoveryOutput, EvaluationOutput, type Report, type RunRecord, type Screenshot } from "./schemas.ts";
-import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION } from "./prompts.ts";
+// Phase 0 pipeline: safety check, landing page, persona and task plan,
+// executed browser journeys, findings grounded in those journeys, score in code.
+import { limits, TokenBudget } from "./config.ts";
+import { LlmJourneyDriver } from "./driver.ts";
+import { testAccountForHost } from "./accounts.ts";
+import {
+  browserLocale,
+  browserTimezone,
+  classifyPage,
+  dismissOverlays,
+  gotoWithRetry,
+  launchBrowser,
+  newSafeContext,
+  shoot,
+  snapshotPage,
+  VIEWPORT,
+  type PageSnap,
+} from "./browser.ts";
+import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
+import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
+import { enforcePersonaUseCaseLimits } from "./limits.ts";
+import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
+import { flushRun, saveFile, setStep, setStepDetail } from "./runs.ts";
+import { UnsafeUrlError, preflight } from "./safety.ts";
 import { computeUsabilityScore } from "./score.ts";
-import { saveFile, setStep } from "./runs.ts";
+import {
+  DiscoveryOutput,
+  EvaluationOutput,
+  NNG_HEURISTICS,
+  type Report,
+  type ReportUseCase,
+  type RunRecord,
+  type Screenshot,
+  type TaskStatus,
+} from "./schemas.ts";
 
-const MAX_FLOW_PAGES = 2;
-const WALL_CLOCK_MS = 175_000;
-
-function untrusted(label: string, body: string): string {
-  // Neutralise any attempt to close our delimiter from inside page content.
-  const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
-  return `<untrusted_page_content source="${label}">\n${safe}\n</untrusted_page_content>`;
+export interface StudyOptions {
+  stack?: ModelStack;
+  driver?: JourneyDriver;
 }
 
-function describeCapture(c: PageCapture, maxText: number): string {
+const BASE_LIMITATIONS = [
+  "Automated expert inspection by an AI agent, not a test with real users. Personas are scenarios, not participants.",
+  `Desktop only (${VIEWPORT.width}×${VIEWPORT.height}), locale ${browserLocale()}, timezone ${browserTimezone()}.`,
+  "The agent stops before payment, card details, placing an order, or typing personal details such as a phone number or address. That outcome is stopped at the boundary, not a failure.",
+  "Login is attempted only with a configured test account. Accounts are not created. A phone, OTP, or captcha stops the task.",
+  "No accessibility audit in this phase.",
+];
+
+function publicError(error: unknown): string {
+  let message = ((error as Error)?.message || "unknown error").split("\n")[0].slice(0, 400);
+  for (const secret of [process.env.GEMINI_API_KEY, process.env.ANTHROPIC_API_KEY]) {
+    if (secret && secret.length > 6) message = message.split(secret).join("[redacted]");
+  }
+  return message;
+}
+
+function describeLanding(snap: PageSnap, status: number | null): string {
   return [
-    `URL: ${c.finalUrl}`,
-    `HTTP status: ${c.httpStatus ?? "unknown"}; time to DOM ready: ${c.loadMs ?? "n/a"} ms (measured)`,
-    `Title: ${c.title}`,
-    `Meta description: ${c.metaDescription || "(none)"}`,
-    `Headings:\n${c.headings.join("\n") || "(none)"}`,
-    `Buttons / CTAs: ${c.ctas.join(" | ") || "(none)"}`,
-    `Forms: ${c.formsSummary.join("; ") || "(none)"}`,
-    `Visible text (truncated):\n${c.bodyText.slice(0, maxText)}`,
+    `URL: ${snap.url}`,
+    `HTTP status: ${status ?? "unknown"}`,
+    `Title: ${snap.title}`,
+    `Headings:\n${snap.headings.join("\n") || "(none)"}`,
+    `Controls:\n${snap.elements.slice(0, 40).map((el) => `${el.name || "(unlabelled)"} [${el.tag}]`).join("\n") || "(none)"}`,
+    `Visible text:\n${snap.bodyText.slice(0, 5000)}`,
   ].join("\n");
 }
 
-export async function runStudy(rec: RunRecord, provider: LLMProvider = new ClaudeProvider()): Promise<void> {
-  const deadline = Date.now() + WALL_CLOCK_MS;
+async function pool<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const run = async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => run()));
+  return results;
+}
+
+export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Promise<void> {
+  const deadline = Date.now() + limits.maxRunMs();
   const usage: CallUsage[] = [];
+  const budget = new TokenBudget(limits.maxRunTokens());
   const screenshots: Screenshot[] = [];
-  const images: ImageInput[] = [];
+  const buffers = new Map<string, Buffer>();
+  let shotN = 0;
   let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
-  const addShot = async (capture: PageCapture | null, jpeg: Buffer, label: string): Promise<string> => {
-    const id = `S${screenshots.length + 1}`;
+  const addShot = async (jpeg: Buffer, label: string, url: string, loadMs: number | null = null): Promise<string> => {
+    if (!jpeg.length) return "";
+    const id = `S${++shotN}`;
     const file = `${id}.jpg`;
     await saveFile(rec.id, file, jpeg);
-    const url = capture?.finalUrl ?? "";
-    screenshots.push({ id, file, url, label, loadMs: capture?.loadMs ?? null });
-    images.push({ id, caption: `${label} (${url})`, jpeg });
+    screenshots.push({ id, file, url, label, loadMs });
+    buffers.set(id, jpeg);
     return id;
   };
-  const checkTime = () => {
-    if (Date.now() > deadline) throw new Error("The run hit its 3-minute time limit.");
+
+  const finish = async (report: Report) => {
+    rec.report = report;
+    setStep(rec, "completed");
+    await flushRun(rec.id);
   };
 
   try {
-    // 1. Safety gate
     setStep(rec, "preflight");
     const target = await preflight(rec.url);
 
-    // 2. Landing page
     setStep(rec, "loading_site");
     browser = await launchBrowser();
-    const safe = await newSafeContext(browser);
+    const safe = await newSafeContext(browser, target.hostname);
     const page = await safe.context.newPage();
-    const landing = await capturePage(page, target.toString());
-    if (landing.screenshot.length) await addShot(landing, landing.screenshot, "Landing page, first screen");
-    if (landing.blockedReason) {
-      setStep(rec, "blocked", landing.blockedReason);
-      rec.error = `${landing.blockedReason} We don't try to get around bot protection, so no findings were generated for this site.`;
+    const opened = await gotoWithRetry(page, target.toString());
+    await dismissOverlays(page);
+    let snap = await snapshotPage(page);
+    const first = await shoot(page);
+    await addShot(first, "Landing page, first screen", snap.url, null);
+    await page.evaluate((height) => window.scrollTo(0, height), VIEWPORT.height).catch(() => {});
+    await page.waitForTimeout(400);
+    snap = await snapshotPage(page);
+    const second = await shoot(page);
+    if (second.length) await addShot(second, "Landing page, one screen down", snap.url, null);
+    const landingClass = classifyPage(opened.status, snap.title, snap.bodyText);
+    const userAgent = safe.userAgent;
+    const finalUrl = snap.url.startsWith("http") ? snap.url : target.toString();
+    await safe.context.close().catch(() => {});
+
+    if (opened.error && snap.bodyText.length < 40) throw new Error(opened.error);
+
+    if (landingClass.kind === "blocked" || (landingClass.kind === "http_error" && (landingClass.status === 404 || landingClass.status === 410 || landingClass.status >= 500))) {
+      await finish(accessReport(rec, finalUrl, userAgent, landingClass, screenshots));
       return;
     }
-    const origin = new URL(landing.finalUrl).origin;
-    safe.pin(origin);
 
-    // Second view of the landing page, below the fold (still read-only: scrolling only).
-    await page.evaluate((h) => window.scrollTo(0, h), VIEWPORT.height);
-    await page.waitForTimeout(600);
-    await addShot(landing, await page.screenshot({ type: "jpeg", quality: 72 }), "Landing page, scrolled one screen down");
+    const stack = options.stack ?? createModelStack();
+    const driver = options.driver ?? new LlmJourneyDriver(stack.journey, budget, usage);
 
-    const candidates = candidateLinks(landing, origin);
-
-    // 3. Discovery (Claude)
     setStep(rec, "discovering");
-    checkTime();
-    const discoveryText = [
-      `Target website: ${landing.finalUrl}`,
-      untrusted("landing page", describeCapture(landing, 6_000)),
-      `Candidate pages on the same site (index: link text -> URL):`,
-      untrusted(
-        "candidate links",
-        candidates.map((c, i) => `${i}: ${c.text} -> ${c.href}`).join("\n") || "(no same-site links found)",
-      ),
-      `Use persona ids p1, p2 and use case ids uc1, uc2, uc3.`,
-    ].join("\n\n");
-    const disc = await provider.structured({
+    const discovered = await stack.journey.structured({
       step: "discovery",
       system: DISCOVERY_SYSTEM,
-      text: discoveryText,
-      images: images.slice(0, 2),
+      text: [
+        `Target website: ${finalUrl}`,
+        untrusted("landing page", describeLanding(snap, opened.status)),
+        "Return 2 or 3 personas and 2 to 4 task-based use cases for each. We will execute the tasks in a browser.",
+      ].join("\n\n"),
+      images: screenshots.slice(0, 2).flatMap((shot) => {
+        const jpeg = buffers.get(shot.id);
+        return jpeg ? [{ id: shot.id, caption: shot.label, jpeg }] : [];
+      }),
       schema: DiscoveryOutput,
-      maxTokens: 8_000,
+      maxTokens: 4096,
+      budget,
     });
-    usage.push(disc.usage);
-    const discovery = disc.data;
-    discovery.personas = discovery.personas.slice(0, 2);
-    discovery.use_cases = discovery.use_cases.slice(0, 3);
+    usage.push(discovered.usage);
 
-    // 4. Visit 1-2 key flows chosen by discovery (read-only navigation to same-site links).
-    setStep(rec, "visiting_flows");
-    const visitedByUseCase = new Map<string, string | null>();
-    const flowCaptures: PageCapture[] = [];
-    const visitedIdx = new Map<number, string>();
-    for (const uc of discovery.use_cases) {
-      const idx = uc.page_to_visit_index;
-      if (idx < 0 || idx >= candidates.length) {
-        visitedByUseCase.set(uc.id, landing.finalUrl);
-        continue;
-      }
-      if (visitedIdx.has(idx)) {
-        visitedByUseCase.set(uc.id, visitedIdx.get(idx)!);
-        continue;
-      }
-      if (visitedIdx.size >= MAX_FLOW_PAGES || Date.now() > deadline - 90_000) {
-        visitedByUseCase.set(uc.id, null);
-        continue;
-      }
-      const cap = await capturePage(page, candidates[idx].href);
-      visitedIdx.set(idx, cap.finalUrl);
-      visitedByUseCase.set(uc.id, cap.finalUrl);
-      flowCaptures.push(cap);
-      if (cap.screenshot.length) {
-        await addShot(cap, cap.screenshot, `"${candidates[idx].text}" page, reached from the landing page (for ${uc.id})`);
-      }
+    const bounded = enforcePersonaUseCaseLimits(discovered.data.personas, discovered.data.use_cases.map((useCase) => ({
+      ...useCase,
+      task_hints: useCase.task_hints ?? [],
+    })));
+    if (bounded.personas.length === 0 || bounded.useCases.length === 0) {
+      throw new Error("The model did not identify a persona with a task to execute, so no findings were invented.");
     }
 
-    // 5. Evaluation (Claude)
-    setStep(rec, "evaluating");
-    checkTime();
-    const evalText = [
-      `Product understanding (our earlier analysis, trusted):\n${JSON.stringify(discovery.product_summary, null, 2)}`,
-      `Personas (hypotheses):\n${JSON.stringify(discovery.personas, null, 2)}`,
-      `Use cases and the page we viewed for each (null = not visited due to the time budget):\n${JSON.stringify(
-        discovery.use_cases.map((u) => ({ ...u, page_viewed: visitedByUseCase.get(u.id) ?? null })),
-        null,
-        2,
-      )}`,
-      `Screenshots provided: ${screenshots.map((s) => `${s.id} = ${s.label} (${s.url})`).join("; ")}`,
-      untrusted("landing page", describeCapture(landing, 4_000)),
-      ...flowCaptures.map((c, i) =>
-        c.blockedReason
-          ? `Flow page ${i + 1} (${c.requestedUrl}) could not be viewed: ${c.blockedReason}`
-          : untrusted(`flow page ${i + 1}`, describeCapture(c, 3_500)),
-      ),
-      `Safety-policy blocks during the run (requests our browser refused to make): ${safe.blockedRequests.length} (${[...new Set(safe.blockedRequests)].slice(0, 8).join("; ") || "none"}).`,
-    ].join("\n\n");
-    const ev = await provider.structured({
-      step: "evaluation",
-      system: EVALUATION_SYSTEM,
-      text: evalText,
-      images,
-      schema: EvaluationOutput,
-      maxTokens: 16_000,
+    setStep(rec, "running_journeys", `${bounded.useCases.length} use cases`);
+    const account = testAccountForHost(target.hostname);
+    const outcomes = await pool(bounded.useCases, limits.concurrency(), async (useCase) => {
+      if (Date.now() > deadline) {
+        const skipped: JourneyOutcome = {
+          useCaseId: useCase.id,
+          status: "not_attempted",
+          notes: "The time limit was reached before this use case started.",
+          steps: [],
+          finalUrl,
+        };
+        return skipped;
+      }
+      const persona = bounded.personas.find((item) => item.id === useCase.persona_id)!;
+      setStepDetail(rec, `${persona.name}: ${useCase.title}`);
+      try {
+        return await runUseCaseJourney({
+          browser: browser!,
+          startUrl: finalUrl,
+          pinnedHost: target.hostname,
+          persona,
+          useCase,
+          driver,
+          account,
+          maxSteps: limits.maxStepsPerUseCase(),
+          maxReplans: limits.maxReplans(),
+          deadline,
+          onScreenshot: (jpeg, label, url) => addShot(jpeg, label, url),
+        });
+      } catch (error) {
+        return {
+          useCaseId: useCase.id,
+          status: "failed" as const,
+          notes: `The journey failed before it could finish: ${publicError(error)}`,
+          steps: [],
+          finalUrl,
+        };
+      }
     });
-    usage.push(ev.usage);
-    const evaluation = ev.data;
 
-    // 6. Post-process deterministically: clamp, verify evidence ids, sort, cap, score.
-    const shotIds = new Set(screenshots.map((s) => s.id));
-    const findings = evaluation.findings
-      .map((f) => ({ ...f, severity: Math.min(5, Math.max(1, Math.round(f.severity))) }))
-      .filter((f) => shotIds.has(f.screenshot_id)) // no evidence, no finding
+    const measured = measuredFindings(bounded.personas, bounded.useCases, outcomes);
+    let evaluation: EvaluationOutput = { use_case_results: [], strengths: [], findings: [], limitations: [] };
+    let evaluationError = "";
+    setStep(rec, "evaluating");
+    if (Date.now() < deadline && !budget.exceeded()) {
+      try {
+        const evaluated = await stack.findings.structured({
+          step: "evaluation",
+          system: EVALUATION_SYSTEM,
+          text: evaluationPrompt(discovered.data.product_summary, bounded.personas, bounded.useCases, outcomes, screenshots, measured),
+          images: pickImages(screenshots, outcomes, buffers, limits.maxFindingShots()),
+          schema: EvaluationOutput,
+          maxTokens: 6000,
+          budget,
+        });
+        usage.push(evaluated.usage);
+        evaluation = evaluated.data;
+      } catch (error) {
+        evaluationError = publicError(error);
+      }
+    } else {
+      evaluationError = "Findings were not requested because the run was out of time or tokens. Journey evidence is still in the report.";
+    }
+
+    const shotIds = new Set(screenshots.map((shot) => shot.id));
+    const modelFindings = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
+    const findings = [...measured, ...modelFindings]
+      .map((finding) => ({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }))
       .sort((a, b) => b.severity - a.severity)
-      .slice(0, 8)
-      .map((f, i) => ({ ...f, id: `F${i + 1}` }));
-    const dropped = evaluation.findings.length - findings.length;
+      .slice(0, 12)
+      .map((finding, index) => ({ ...finding, id: `F${index + 1}` }));
+    const dropped = evaluation.findings.length - modelFindings.length;
 
-    const statusById = new Map(evaluation.use_case_results.map((r) => [r.use_case_id, r]));
-    const useCases = discovery.use_cases.map((u) => {
-      const r = statusById.get(u.id);
-      const visitedUrl = visitedByUseCase.get(u.id) ?? null;
+    const suggested = new Map(evaluation.use_case_results.map((result) => [result.use_case_id, result]));
+    const useCases: ReportUseCase[] = bounded.useCases.map((useCase) => {
+      const outcome = outcomes.find((item) => item.useCaseId === useCase.id);
+      const journeyStatus = outcome?.status ?? "not_attempted";
+      const model = suggested.get(useCase.id);
+      const status = mergeStatus(journeyStatus, model?.status);
+      const related = findings.filter((finding) => finding.use_case_id === useCase.id);
       return {
-        ...u,
-        status: visitedUrl === null ? ("not_attempted" as const) : (r?.status ?? "not_attempted"),
-        statusNotes: visitedUrl === null ? "Not visited within the time budget." : (r?.notes ?? "No assessment returned."),
-        visitedUrl,
+        ...useCase,
+        status,
+        statusNotes: status === journeyStatus ? outcome?.notes || model?.notes || "" : `${outcome?.notes || ""} ${model?.notes || ""}`.trim(),
+        visitedUrl: outcome?.finalUrl ?? null,
+        worstSeverity: worstSeverity(status, related.map((finding) => finding.severity)),
+        steps: outcome?.steps ?? [],
       };
     });
 
-    const score = computeUsabilityScore(
-      findings.map((f) => f.severity),
-      useCases.map((u) => u.status),
-    );
+    const score = computeUsabilityScore({
+      findingSeverities: findings.map((finding) => finding.severity),
+      useCases: useCases.map((useCase) => ({ status: useCase.status, worstSeverity: useCase.worstSeverity })),
+    });
+    const inputTokens = usage.reduce((sum, call) => sum + call.inputTokens, 0);
+    const outputTokens = usage.reduce((sum, call) => sum + call.outputTokens, 0);
+    const models = [...new Set(usage.map((call) => call.model))];
+    const cost = models.reduce((sum, model) => {
+      const part = usage.filter((call) => call.model === model);
+      return sum + estimateCost(model, part.reduce((s, c) => s + c.inputTokens, 0), part.reduce((s, c) => s + c.outputTokens, 0)).usd;
+    }, 0);
 
-    const inputTokens = usage.reduce((a, u) => a + u.inputTokens, 0);
-    const outputTokens = usage.reduce((a, u) => a + u.outputTokens, 0);
-    const limitations = [
-      "Automated expert inspection by AI, not testing with real users. Personas are inferred hypotheses.",
-      `Desktop only (${VIEWPORT.width}x${VIEWPORT.height}); read-only browsing: no forms submitted, no log-in, no purchases.`,
-      ...evaluation.limitations,
-      ...(dropped > 0 ? [`${dropped} model finding(s) were discarded because they didn't cite a valid screenshot.`] : []),
-    ];
-
-    const report: Report = {
+    await finish({
       targetUrl: rec.url,
-      finalUrl: landing.finalUrl,
+      finalUrl,
       generatedAt: new Date().toISOString(),
-      model: `${provider.model} (${PROMPT_VERSION})`,
+      model: `${stack.journey.model} (journey), ${stack.findings.model} (findings), ${PROMPT_VERSION}`,
       durationMs: Date.now() - rec.startedAt,
       viewport: `${VIEWPORT.width}x${VIEWPORT.height}`,
-      product: discovery.product_summary,
-      personas: discovery.personas,
+      locale: browserLocale(),
+      timezone: browserTimezone(),
+      userAgent,
+      product: discovered.data.product_summary,
+      personas: bounded.personas,
       useCases,
       score,
-      strengths: evaluation.strengths.filter((s) => shotIds.has(s.screenshot_id) || !s.screenshot_id).slice(0, 5),
+      strengths: evaluation.strengths.filter((item) => !item.screenshot_id || shotIds.has(item.screenshot_id)).slice(0, 5),
       findings,
-      limitations,
+      limitations: [
+        ...BASE_LIMITATIONS,
+        ...bounded.notes,
+        ...evaluation.limitations,
+        ...(dropped > 0 ? [`${dropped} model finding(s) were dropped because they did not cite a real screenshot or they repeated a measured error.`] : []),
+        ...(evaluationError ? [`The findings pass did not complete: ${evaluationError}`] : []),
+      ],
       screenshots,
-      usage: { inputTokens, outputTokens, estimatedCostUsd: Math.round(estimateCost(provider.model, inputTokens, outputTokens) * 1000) / 1000 },
-    };
-    await saveFile(rec.id, "report.json", JSON.stringify({ report, usage, discovery, evaluation }, null, 2));
-    rec.report = report;
-    setStep(rec, "completed");
-  } catch (e) {
-    if (e instanceof UnsafeUrlError) {
-      rec.error = e.message;
-    } else {
-      console.error(`[run ${rec.id}]`, e);
-      rec.error = `The run failed: ${(e as Error).message}`;
-    }
+      usage: {
+        inputTokens,
+        outputTokens,
+        estimatedCostUsd: Math.round(cost * 1000) / 1000,
+        priceNote: priceNote(models),
+        calls: usage,
+      },
+    });
+  } catch (error) {
+    rec.error = error instanceof UnsafeUrlError ? error.message : `The run failed: ${publicError(error)}`;
+    if (!(error instanceof UnsafeUrlError)) console.error(`[run ${rec.id}]`, error);
     setStep(rec, "failed", rec.error);
+    await flushRun(rec.id);
   } finally {
     await browser?.close().catch(() => {});
   }
+}
+
+function mergeStatus(journey: TaskStatus, model: TaskStatus | undefined): TaskStatus {
+  if (journey === "blocked" || journey === "stopped_at_boundary" || journey === "failed" || journey === "not_attempted") return journey;
+  if (model === "completed" || model === "partial" || model === "failed") return model;
+  return journey;
+}
+
+function worstSeverity(status: TaskStatus, severities: number[]): number | null {
+  if (status === "blocked" || status === "not_attempted") return null;
+  if (severities.length) return Math.max(...severities);
+  if (status === "failed") return 5;
+  if (status === "partial") return 3;
+  if (status === "stopped_at_boundary") return null;
+  return 1;
+}
+
+function measuredFindings(
+  personas: DiscoveryOutput["personas"],
+  useCases: { id: string; persona_id: string }[],
+  outcomes: JourneyOutcome[],
+): EvaluationOutput["findings"] {
+  const findings: EvaluationOutput["findings"] = [];
+  for (const outcome of outcomes) {
+    const useCase = useCases.find((item) => item.id === outcome.useCaseId);
+    for (const step of outcome.steps) {
+      const match = step.problem?.match(/^HTTP (404|410|5\d\d)$/);
+      if (!match || !step.screenshotId || !useCase) continue;
+      findings.push({
+        title: `Page returned HTTP ${match[1]}`,
+        persona_id: useCase.persona_id,
+        use_case_id: useCase.id,
+        screenshot_id: step.screenshotId,
+        page_url: step.url,
+        evidence_type: "observed",
+        observation: `Opening ${step.url} returned HTTP ${match[1]}. The screenshot is the page the browser received.`,
+        heuristic: NNG_HEURISTICS[8],
+        why_it_matters: `${personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona"} cannot complete "${useCase.id}" when the page does not load.`,
+        recommendation: "Fix the link or the server error, and show a recovery path when a page is missing.",
+        severity: 5,
+        confidence: "high",
+      });
+    }
+  }
+  return findings;
+}
+
+function duplicatesMeasured(finding: EvaluationOutput["findings"][number], measured: EvaluationOutput["findings"]): boolean {
+  return measured.some((item) => item.page_url === finding.page_url && item.severity === 5 && /404|410|50\d/.test(`${finding.title} ${finding.observation}`));
+}
+
+function evaluationPrompt(
+  product: DiscoveryOutput["product_summary"],
+  personas: DiscoveryOutput["personas"],
+  useCases: { id: string; persona_id: string; title: string; scenario: string; success_criteria: string }[],
+  outcomes: JourneyOutcome[],
+  screenshots: Screenshot[],
+  measured: EvaluationOutput["findings"],
+): string {
+  const journeys = useCases.map((useCase) => {
+    const outcome = outcomes.find((item) => item.useCaseId === useCase.id);
+    return {
+      ...useCase,
+      status_from_execution: outcome?.status ?? "not_attempted",
+      notes: outcome?.notes ?? "",
+      steps: (outcome?.steps ?? []).map((step) => ({
+        action: step.action,
+        target: step.target,
+        url: step.url,
+        note: step.note,
+        problem: step.problem,
+        screenshot_id: step.screenshotId,
+      })),
+    };
+  });
+  return [
+    `Product (from the planning step):\n${JSON.stringify(product)}`,
+    `Personas:\n${JSON.stringify(personas)}`,
+    untrusted("executed journeys", JSON.stringify(journeys, null, 2)),
+    `Screenshots you can cite: ${screenshots.map((shot) => `${shot.id} = ${shot.label} (${shot.url})`).join("; ") || "(none)"}`,
+    measured.length ? `Measured defects already recorded, do not repeat them:\n${measured.map((item) => `${item.screenshot_id} ${item.title} ${item.page_url}`).join("\n")}` : "No measured HTTP errors.",
+    "Statuses blocked, stopped_at_boundary, failed, and not_attempted are locked. Judge completed vs partial vs failed only for the rest.",
+  ].join("\n\n");
+}
+
+function pickImages(screenshots: Screenshot[], outcomes: JourneyOutcome[], buffers: Map<string, Buffer>, max: number): ImageInput[] {
+  const ids: string[] = [];
+  const add = (id: string | null | undefined) => {
+    if (id && buffers.has(id) && !ids.includes(id)) ids.push(id);
+  };
+  for (const outcome of outcomes) {
+    for (const step of outcome.steps) if (step.problem) add(step.screenshotId);
+  }
+  for (const outcome of outcomes) add([...outcome.steps].reverse().find((step) => step.screenshotId)?.screenshotId);
+  add(screenshots[0]?.id);
+  add(screenshots[1]?.id);
+  return ids.slice(0, max).map((id) => ({
+    id,
+    caption: screenshots.find((shot) => shot.id === id)?.label || id,
+    jpeg: buffers.get(id)!,
+  }));
+}
+
+function accessReport(
+  rec: RunRecord,
+  finalUrl: string,
+  userAgent: string,
+  landing: { kind: "blocked"; reason: string } | { kind: "http_error"; status: number; reason: string },
+  screenshots: Screenshot[],
+): Report {
+  const blocked = landing.kind === "blocked";
+  const shot = screenshots[0];
+  const findings = !blocked && shot
+    ? [
+        {
+          id: "F1",
+          title: `Landing page returned ${landing.reason}`,
+          persona_id: "",
+          use_case_id: "open",
+          screenshot_id: shot.id,
+          page_url: finalUrl,
+          evidence_type: "observed" as const,
+          observation: `Requesting the URL returned ${landing.reason}. The screenshot is what the browser received.`,
+          heuristic: NNG_HEURISTICS[8],
+          why_it_matters: "A first-time visitor cannot start any task when the page itself does not load.",
+          recommendation: "Restore the page and make broken destinations show a clear way back.",
+          severity: 5,
+          confidence: "high" as const,
+        },
+      ]
+    : [];
+  const status: TaskStatus = blocked ? "blocked" : "failed";
+  const useCase: ReportUseCase = {
+    id: "open",
+    persona_id: "",
+    title: "Open the site",
+    scenario: "A first-time visitor opens the address.",
+    start_state: "No session, desktop browser.",
+    expected_outcome: "The site's landing page loads.",
+    success_criteria: "A real page is visible, not an error or a bot wall.",
+    task_hints: [],
+    status,
+    statusNotes: landing.kind === "blocked" ? landing.reason : `The server returned ${landing.reason}.`,
+    visitedUrl: finalUrl,
+    worstSeverity: blocked ? null : 5,
+    steps: [
+      {
+        index: 1,
+        action: "open",
+        target: rec.url,
+        note: landing.kind === "blocked" ? landing.reason : landing.reason,
+        url: finalUrl,
+        screenshotId: shot?.id ?? null,
+        problem: blocked ? landing.reason : landing.reason,
+      },
+    ],
+  };
+  const score = computeUsabilityScore({
+    findingSeverities: findings.map((finding) => finding.severity),
+    useCases: [{ status, worstSeverity: useCase.worstSeverity }],
+  });
+  return {
+    targetUrl: rec.url,
+    finalUrl,
+    generatedAt: new Date().toISOString(),
+    model: `none (${PROMPT_VERSION})`,
+    durationMs: Date.now() - rec.startedAt,
+    viewport: `${VIEWPORT.width}x${VIEWPORT.height}`,
+    locale: browserLocale(),
+    timezone: browserTimezone(),
+    userAgent,
+    product: {
+      name: new URL(finalUrl).hostname,
+      category: "Unknown",
+      value_proposition: blocked ? "The site did not show its content." : "The URL did not load a page.",
+      likely_business_model: "Unknown",
+      core_flows: [],
+      unknowns: ["The landing page was not available, so the product was not inferred."],
+    },
+    personas: [],
+    useCases: [useCase],
+    score,
+    strengths: [],
+    findings,
+    limitations: [
+      ...BASE_LIMITATIONS,
+      blocked
+        ? "No findings were written because a bot wall or access error stopped the run. Nothing was invented past the screenshot."
+        : "Personas were not inferred because the URL did not serve a product page.",
+    ],
+    screenshots,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      priceNote: "No model call was made.",
+      calls: [],
+    },
+  };
 }

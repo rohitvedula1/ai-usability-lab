@@ -1,29 +1,81 @@
 # Build status
 
-**Current phase:** Phase 0 concept test prototype
+**Current phase:** Phase 0 usability report, with tasks executed in the browser.
+
+Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where the other spec files still describe static page views, two personas, or Claude as the only model, this file and the Phase 0 section of `claude_md_master_build_brief.md` are the ones to follow.
 
 ## Completed
-- Single-page Next.js app: URL input, Run Usability Test, live step progress, on-screen report.
-- Safety gate: URL syntax + DNS check, private/loopback/link-local/metadata IPs blocked, re-checked on every browser request (covers redirects).
-- Read-only Playwright capture at 1440×900: GET/HEAD/OPTIONS only, origin pinning after first load, no downloads, no service workers; visible text only.
-- Honest blocked state for bot walls, 401/403/429 and error pages.
-- Claude pipeline (`claude-sonnet-5-5` by default): discovery (product, 2 personas, 2–3 use cases) then evaluation (strengths, 5–8 findings with NN/g heuristic, severity 1–5, screenshot evidence). Zod-validated structured output; server-side refusal fallback enabled.
-- Score computed in code (rubric `ux-score-v0.1`), findings without valid screenshot evidence are discarded.
-- Per-finding 👍/👎 feedback with JSON download, for the Phase 0 user check.
-- CLI runner (`npm run run-cli -- <url>`).
+
+- Usability report only. No accessibility engine.
+- 2–3 personas, each a realistic scenario with evidence and assumptions. 2–4 task-based use cases per persona. Code drops extras and does not invent personas to fill a gap (`lib/limits.ts`).
+- Each use case is attempted in Chromium: search, filters, dates, navigation, add to cart. Screenshots at meaningful steps. Journey log in the report.
+- Interaction boundary in code (`lib/boundary.ts`), also on the network request. Payment, card data, orders, phone, address, OTP, and account creation stop the task as **stopped at boundary**. Captcha and bot walls are **blocked**. Login only with `TEST_ACCOUNT_EMAIL` / `TEST_ACCOUNT_PASSWORD`, or a per-site `TEST_ACCOUNTS_JSON`.
+- Findings without a real screenshot are dropped. HTTP 404/410/5xx observed by the browser become findings without asking the model to guess.
+- Severity 1–5. Overall score is rubric `ux-score-v0.2` in `lib/score.ts`. Failed tasks and severity-5 findings floor the score at 4. Extra moderate findings move the score. Stopped-at-boundary and blocked tasks are not scored as usability failures. If the browser never gets onto the site, the score is withheld.
+- Thumbs up / down per finding, stored in the browser.
+- Gemini Flash-Lite is the default (`GEMINI_API_KEY`, model `gemini-3.5-flash-lite`). An optional stronger model writes findings. Claude is optional. 429 responses back off. Token use and a list-price cost estimate are on the report.
+- Browser profile: real Chrome user agent (HeadlessChrome renamed to Chrome, version matched to the binary), 1440×900, `en-IN`, `Asia/Kolkata`, `navigator.webdriver` unset, pauses between actions, cookie-banner selectors, retries on transient navigation failures. No captcha solver.
+- SSRF checks remain, including on redirects. Navigation stays on the registrable domain. GET/HEAD/OPTIONS may load public subresources. Other methods must stay on-site and must not post payment, signup, or personal-data fields.
+- Runs are written to `.data/runs/<id>/run.json` plus screenshots. A restart reloads finished reports. A run that was still going is marked failed.
+- `npm run dev`, `npm run audit -- <url>`, Dockerfile, `render.yaml`.
 
 ## Tests run
-- `npm test`: 9/9 pass (SSRF/IP blocking, URL validation, score rules).
-- `npx tsc --noEmit`: clean. `next build`: compiles.
-- Browser smoke test against a local fixture: the guarded context refused `127.0.0.1` (SSRF block works). An unguarded context extracted the title, headings, CTAs, form fields and same-site links, and hidden text was excluded.
 
-## Not yet verified
-- **End-to-end run on 3 real public sites under 3 minutes.** The build machine's network can't reach arbitrary websites and has no Anthropic API key, so this has to run on a machine with internet access and a key.
+- `npm test`: 20/20 pass (SSRF, interaction boundary, persona/use-case caps, score rubric `ux-score-v0.2`).
+- `npx tsc --noEmit`: clean. `next build`: compiles.
+
+## What was verified in the browser
+
+No Gemini key was available, so this was not a model-written audit. `npm run verify-journey` used the real Chromium build and a scripted plan.
+
+Local fixture page (no network):
+
+- Typed "Goa" into the search box.
+- Clicked Add to cart. The page recorded the click.
+- Pay now was classified as a stop and was not clicked.
+
+Browser profile, confirmed on every public page below:
+
+- User agent `Chrome/159.0.8154.6` on Linux, with no `HeadlessChrome` token. That is the Chromium Playwright downloaded.
+- `navigator.webdriver` is `undefined`.
+- `navigator.language` is `en-IN`.
+- Time zone is `Asia/Calcutta`, which is the ICU name Chromium uses for `Asia/Kolkata`.
+
+Public pages (9 Dec 2026, this environment):
+
+| Site | Result |
+|---|---|
+| https://example.com | HTTP 200, title "Example Domain", screenshot taken. The "Learn more" link points off the site and was not followed. |
+| https://www.oyorooms.com | HTTP 200, real OYO homepage title, 70 controls, screenshot taken. Typed "Goa" into the search control and pressed Enter. The URL stayed on the homepage, so a results page was not confirmed. Off-site POST requests (analytics) were refused and the page still rendered. |
+| https://www.bookswagon.com | HTTP 200. Typed "notebook" and submitted. Landed on `https://www.bookswagon.com/search-books/notebook` with title "notebook - Books - 24x7 online bookstore Bookswagon.com". |
+| https://www.grammarly.com | HTTP 200, title "Grammarly: Free AI Writing Assistance". Clicked "Grammarly Home" and stayed on `https://www.grammarly.com/`. Not a bot wall. |
+
+UI, against `npm run dev`:
+
+- Submitting `http://127.0.0.1` shows "Private or internal network addresses can't be tested."
+- A report saved only on disk (personas, stopped-at-boundary journey, severity, score scale, screenshot) renders after a server restart.
+- Thumbs up toggles `aria-pressed` and toggles off again.
+- At a 390px-wide viewport the report does not scroll sideways.
+- An unknown run id returns 404.
+
+## What was not verified
+
+- A full audit driven by Gemini. There is no `GEMINI_API_KEY` here. Persona quality, journey planning, and the findings pass need a key. `npm run audit -- <url>` is the command for that.
+- OYO did not navigate to a Goa results page under the scripted plan. The live search box is not a plain input; a model-driven run can replan after the first attempt. That replanning was not executed.
+- No live site in this pass presented a cookie banner, a captcha, a login form, or a checkout button, so those branches were not observed on a public site. The payment stop was checked on the local fixture and in unit tests. Checkout was not opened on a real store, on purpose.
+- The Docker image was not built in this environment. `render.yaml` was not deployed.
+- Anthropic was not called.
 
 ## Known limitations
-See README "Phase 0 limitations".
+
+- Desktop only. No accessibility report.
+- Service workers are blocked so a page cannot fetch around the request guard.
+- DNS is checked before each request. Chromium resolves names again itself, so DNS rebinding is still a residual risk. Do not point this at a network you need to protect.
+- Render's free instance is short on memory. `render.yaml` sets `USE_CASE_CONCURRENCY=1`. Its disk is ephemeral across deploys.
+- Cost figures are list prices. The Gemini free tier is $0 until the quota runs out.
 
 ## Next steps
-1. Run on 3 real sites, record time, cost and result quality here.
-2. Tune prompts on any generic or wrong findings.
-3. Host it (a container host that can run Chromium, such as Railway, Render or Fly.io) and share with 5–10 UX designers/PMs.
+
+1. Run `npm run audit` on OYO, an e-commerce site, and a SaaS site with a Gemini key. Record time, tokens, and whether the findings are specific.
+2. If OYO's search widget needs a second action after the first type, that will show up in the journey log and the prompts can be tuned.
+3. Deploy the Dockerfile only if the free instance can actually launch Chromium. If it is killed, run it locally or on a larger instance.

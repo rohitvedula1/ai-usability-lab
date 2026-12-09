@@ -1,217 +1,323 @@
-// Read-only Playwright capture with code-enforced safety:
-// - every request's host must resolve to a public IP (SSRF guard, re-checked on redirects)
-// - only GET/HEAD/OPTIONS requests are allowed (no form posts, no purchases, no sign-ups)
-// - top-level navigation is pinned to the site's origin after the first load
-// - downloads, permissions and service workers are disabled
+// Desktop Chromium that behaves like a normal browser session, with the
+// safety checks still enforced on every request: public hosts only, stay on
+// the target site for navigation, and refuse payment / personal-data posts.
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { assessRequest } from "./boundary.ts";
 import { hostIsPublic } from "./safety.ts";
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
-export interface PageCapture {
-  requestedUrl: string;
-  finalUrl: string;
-  httpStatus: number | null;
-  loadMs: number | null;
-  title: string;
-  metaDescription: string;
-  headings: string[];
-  navLinks: { text: string; href: string }[];
-  ctas: string[];
-  formsSummary: string[];
-  bodyText: string;
-  screenshot: Buffer;
-  blockedReason: string | null;
-}
-
-const BOT_WALL_PATTERNS = [
+const BOT_WALL = [
   /just a moment/i,
   /attention required/i,
   /verify you are human/i,
+  /verify you.?re a human/i,
   /are you a robot/i,
-  /access denied/i,
   /checking your browser/i,
-  /captcha/i,
-  /request blocked/i,
   /pardon our interruption/i,
+  /cf-browser-verification/i,
+  /enable javascript and cookies to continue/i,
 ];
 
+export function browserLocale(): string {
+  return process.env.BROWSER_LOCALE || "en-IN";
+}
+
+export function browserTimezone(): string {
+  return process.env.BROWSER_TIMEZONE || "Asia/Kolkata";
+}
+
+export function classifyPage(
+  httpStatus: number | null,
+  title: string,
+  bodyText: string,
+): { kind: "ok" } | { kind: "blocked"; reason: string } | { kind: "http_error"; status: number; reason: string } {
+  const probe = `${title}\n${bodyText.slice(0, 800)}`;
+  if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
+    return {
+      kind: "blocked",
+      reason: `The site answered HTTP ${httpStatus} instead of the page. This usually means automated access was refused. No findings were invented.`,
+    };
+  }
+  if (BOT_WALL.some((pattern) => pattern.test(probe)) || (/captcha/i.test(probe) && bodyText.length < 900)) {
+    return {
+      kind: "blocked",
+      reason: "The site showed a bot-protection or captcha page. Captchas are not solved, and no findings were invented.",
+    };
+  }
+  if (httpStatus !== null && httpStatus >= 400) {
+    return { kind: "http_error", status: httpStatus, reason: `HTTP ${httpStatus}` };
+  }
+  return { kind: "ok" };
+}
+
 export async function launchBrowser(): Promise<Browser> {
+  const args = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"];
+  if (process.env.CHROMIUM_NO_SANDBOX === "1" || process.env.DOCKER === "1") args.push("--no-sandbox");
   return chromium.launch({
     headless: true,
     executablePath: process.env.CHROMIUM_PATH || undefined,
+    args,
   });
+}
+
+const userAgents = new WeakMap<Browser, Promise<string>>();
+
+export function chromeUserAgent(browser: Browser): Promise<string> {
+  let pending = userAgents.get(browser);
+  if (!pending) {
+    pending = (async () => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const ua = await page.evaluate(() => navigator.userAgent);
+      await context.close();
+      return ua.replace("HeadlessChrome/", "Chrome/");
+    })();
+    userAgents.set(browser, pending);
+  }
+  return pending;
 }
 
 export interface SafeContext {
   context: BrowserContext;
-  /** Set after the first successful load; later top-level navigations must stay on it. */
-  pin(origin: string): void;
   blockedRequests: string[];
+  userAgent: string;
 }
 
-export async function newSafeContext(browser: Browser): Promise<SafeContext> {
+export async function newSafeContext(browser: Browser, pinnedHost: string): Promise<SafeContext> {
+  const locale = browserLocale();
+  const userAgent = await chromeUserAgent(browser);
   const context = await browser.newContext({
     viewport: VIEWPORT,
+    userAgent,
+    locale,
+    timezoneId: browserTimezone(),
     acceptDownloads: false,
     serviceWorkers: "block",
     javaScriptEnabled: true,
-    locale: "en-US",
+    colorScheme: "light",
+    extraHTTPHeaders: { "Accept-Language": `${locale},en;q=0.9` },
   });
-  let pinnedOrigin: string | null = null;
-  const blockedRequests: string[] = [];
+  context.setDefaultTimeout(10_000);
+  context.setDefaultNavigationTimeout(25_000);
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+  });
 
+  const blockedRequests: string[] = [];
   await context.route("**/*", async (route) => {
     const req = route.request();
     let url: URL;
     try {
       url = new URL(req.url());
     } catch {
+      blockedRequests.push("unparseable URL");
       return route.abort();
     }
-    if (url.protocol === "data:" || url.protocol === "blob:") return route.continue();
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      blockedRequests.push(`scheme ${url.protocol}`);
-      return route.abort();
-    }
-    const method = req.method().toUpperCase();
-    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-      blockedRequests.push(`${method} ${url.origin}${url.pathname}`);
-      return route.abort();
-    }
-    if (!(await hostIsPublic(url.hostname))) {
-      blockedRequests.push(`private address ${url.hostname}`);
-      return route.abort();
-    }
-    let isTopLevel = false;
+    if (url.protocol === "about:" || url.protocol === "data:" || url.protocol === "blob:") return route.continue();
+    let isNavigation = false;
     try {
-      isTopLevel = req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame();
+      isNavigation = req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame();
     } catch {
-      isTopLevel = false;
+      isNavigation = false;
     }
-    if (pinnedOrigin && isTopLevel) {
-      if (url.origin !== pinnedOrigin) {
-        blockedRequests.push(`off-site navigation ${url.origin}`);
+    const verdict = assessRequest({
+      method: req.method(),
+      url: req.url(),
+      postData: req.postData(),
+      isNavigation,
+      pinnedHost,
+    });
+    if (!verdict.allow) {
+      blockedRequests.push(verdict.reason || `${req.method()} blocked`);
+      return route.abort();
+    }
+    try {
+      if (!(await hostIsPublic(url.hostname))) {
+        blockedRequests.push(`private address ${url.hostname}`);
         return route.abort();
       }
+    } catch {
+      blockedRequests.push(`could not check ${url.hostname}`);
+      return route.abort();
     }
     return route.continue();
   });
 
-  return {
-    context,
-    pin(origin) {
-      pinnedOrigin = origin;
-    },
-    blockedRequests,
-  };
+  return { context, blockedRequests, userAgent };
 }
 
-/** Navigate (read-only) and extract the evidence Claude will see. */
-export async function capturePage(page: Page, url: string): Promise<PageCapture> {
-  const started = Date.now();
-  let httpStatus: number | null = null;
-  let loadMs: number | null = null;
-  try {
-    const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    httpStatus = resp?.status() ?? null;
-    loadMs = Date.now() - started;
-    // Give client-rendered sites a moment, but don't wait for every tracker.
-    await page.waitForLoadState("load", { timeout: 8_000 }).catch(() => {});
-    await page.waitForTimeout(1_200);
-  } catch (e) {
-    const shot = await page.screenshot({ type: "jpeg", quality: 70 }).catch(() => Buffer.alloc(0));
-    return {
-      requestedUrl: url,
-      finalUrl: page.url(),
-      httpStatus,
-      loadMs: null,
-      title: "",
-      metaDescription: "",
-      headings: [],
-      navLinks: [],
-      ctas: [],
-      formsSummary: [],
-      bodyText: "",
-      screenshot: shot,
-      blockedReason: `Page did not load: ${(e as Error).message.split("\n")[0]}`,
-    };
-  }
+export async function humanPause(page: Page) {
+  if (process.env.BROWSER_PACING === "0") return;
+  const base = Number(process.env.BROWSER_PACING_MS ?? "450");
+  if (!Number.isFinite(base) || base <= 0) return;
+  await page.waitForTimeout(base + Math.floor(Math.random() * base));
+}
 
-  // Dismiss nothing and click nothing: Phase 0 is strictly read-only.
+function isTransientMessage(message: string): boolean {
+  return /timeout|net::|ECONN|ENOTFOUND|EAI_AGAIN|aborted|socket hang up/i.test(message);
+}
+
+export async function gotoWithRetry(page: Page, url: string, attempts = 3): Promise<{ status: number | null; error: string | null }> {
+  let last = "The page did not load.";
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      const status = response?.status() ?? null;
+      if (status && [408, 425, 429, 500, 502, 503, 504].includes(status) && attempt < attempts - 1) {
+        await page.waitForTimeout(700 * (attempt + 1));
+        continue;
+      }
+      await page.waitForLoadState("load", { timeout: 8_000 }).catch(() => {});
+      return { status, error: null };
+    } catch (error) {
+      last = (error as Error).message.split("\n")[0];
+      if (!isTransientMessage(last) || attempt === attempts - 1) return { status: null, error: last };
+      await page.waitForTimeout(700 * (attempt + 1));
+    }
+  }
+  return { status: null, error: last };
+}
+
+const COOKIE_SELECTORS = [
+  "#onetrust-accept-btn-handler",
+  "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
+  "#truste-consent-button",
+  ".cc-allow",
+  ".cc-dismiss",
+];
+
+export async function dismissOverlays(page: Page): Promise<string[]> {
+  const notes: string[] = [];
+  const clickIfVisible = async (locator: ReturnType<Page["locator"]>, label: string) => {
+    if (await locator.isVisible({ timeout: 250 }).catch(() => false)) {
+      await locator.click({ timeout: 2000 }).catch(() => {});
+      notes.push(label);
+      return true;
+    }
+    return false;
+  };
+  for (const selector of COOKIE_SELECTORS) {
+    await clickIfVisible(page.locator(selector).first(), "Dismissed a cookie banner");
+  }
+  const banner = page.locator('[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [id*="onetrust" i]').first();
+  const bannerVisible = await banner.isVisible({ timeout: 250 }).catch(() => false);
+  if (bannerVisible) {
+    const accept = page.getByRole("button", { name: /accept all|allow all|accept cookies|agree and continue|i agree/i }).first();
+    await clickIfVisible(accept, "Dismissed a cookie banner");
+  }
+  const dialogs = page.getByRole("dialog");
+  const count = Math.min(await dialogs.count().catch(() => 0), 2);
+  for (let i = 0; i < count; i++) {
+    const dialog = dialogs.nth(i);
+    const text = (await dialog.innerText({ timeout: 500 }).catch(() => "")).slice(0, 400);
+    if (/captcha|card number|payment/i.test(text)) continue;
+    if (!/cookie|consent|newsletter|subscribe|updates|privacy/i.test(text)) continue;
+    const close = dialog.getByRole("button", { name: /^(close|dismiss|no thanks|not now|maybe later)$/i }).first();
+    await clickIfVisible(close, "Closed an overlay");
+  }
+  return notes;
+}
+
+export interface ElementSnap {
+  id: string;
+  tag: string;
+  role: string;
+  type: string;
+  name: string;
+  href: string;
+  inView: boolean;
+  formText: string;
+}
+
+export interface PageSnap {
+  url: string;
+  title: string;
+  headings: string[];
+  bodyText: string;
+  elements: ElementSnap[];
+}
+
+export async function snapshotPage(page: Page): Promise<PageSnap> {
   const data = await page.evaluate(() => {
+    const clean = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
     const visible = (el: Element) => {
-      const r = (el as HTMLElement).getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.05;
+      const style = getComputedStyle(el);
+      if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) < 0.05) return false;
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      return rect.width > 2 && rect.height > 2;
     };
-    const clean = (t: string | null | undefined) => (t ?? "").replace(/\s+/g, " ").trim();
+    document.querySelectorAll("[data-aul-id]").forEach((el) => el.removeAttribute("data-aul-id"));
+    const nodes = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="link"], [role="searchbox"], [role="tab"], [role="combobox"]'));
+    const elements: {
+      id: string;
+      tag: string;
+      role: string;
+      type: string;
+      name: string;
+      href: string;
+      inView: boolean;
+      formText: string;
+    }[] = [];
+    let n = 0;
+    for (const el of nodes) {
+      if (!visible(el)) continue;
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (type === "hidden") continue;
+      const id = `e${++n}`;
+      el.setAttribute("data-aul-id", id);
+      const labelledBy = el.getAttribute("aria-labelledby");
+      const labelled = labelledBy
+        ? labelledBy
+            .split(/\s+/)
+            .map((bit) => document.getElementById(bit)?.textContent || "")
+            .join(" ")
+        : "";
+      const input = el as HTMLInputElement;
+      const name = clean(
+        el.getAttribute("aria-label") ||
+          labelled ||
+          (tag === "input" || tag === "textarea" || tag === "select" ? input.placeholder || input.name : "") ||
+          el.textContent ||
+          el.getAttribute("title") ||
+          "",
+      ).slice(0, 140);
+      if (!name && !el.getAttribute("href")) continue;
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      const form = el.closest("form");
+      elements.push({
+        id,
+        tag,
+        role: el.getAttribute("role") || (type === "search" ? "searchbox" : ""),
+        type,
+        name,
+        href: tag === "a" ? (el as HTMLAnchorElement).href : "",
+        inView: rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth,
+        formText: clean(form?.innerText || "").slice(0, 180),
+      });
+      if (elements.length >= 70) break;
+    }
+    elements.sort((a, b) => Number(b.inView) - Number(a.inView));
     const headings = Array.from(document.querySelectorAll("h1,h2,h3"))
       .filter(visible)
-      .map((h) => `${h.tagName}: ${clean(h.textContent)}`)
-      .filter((t) => t.length > 4)
-      .slice(0, 40);
-    const navLinks = Array.from(document.querySelectorAll("a[href]"))
-      .filter(visible)
-      .map((a) => ({ text: clean(a.textContent) || clean(a.getAttribute("aria-label")), href: (a as HTMLAnchorElement).href }))
-      .filter((l) => l.text && l.href.startsWith("http"))
-      .slice(0, 150);
-    const ctas = Array.from(document.querySelectorAll("button, [role=button], input[type=submit], a[class*=btn], a[class*=button]"))
-      .filter(visible)
-      .map((b) => clean(b.textContent) || clean(b.getAttribute("aria-label")) || clean((b as HTMLInputElement).value))
-      .filter(Boolean)
-      .slice(0, 40);
-    const formsSummary = Array.from(document.querySelectorAll("form"))
-      .filter(visible)
-      .slice(0, 10)
-      .map((f) => {
-        const fields = Array.from(f.querySelectorAll("input:not([type=hidden]), select, textarea")).map((i) => {
-          const id = i.getAttribute("id");
-          const label = (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent) || i.getAttribute("aria-label") || i.getAttribute("placeholder") || i.getAttribute("name") || "(unlabelled)";
-          return `${i.tagName.toLowerCase()}[${i.getAttribute("type") ?? ""}] "${clean(label)}"`;
-        });
-        return `form with ${fields.length} fields: ${fields.slice(0, 12).join(", ")}`;
-      });
-    // Only visible text: hidden text is a common prompt-injection carrier.
-    const bodyText = clean((document.body as HTMLElement | null)?.innerText).slice(0, 7_000);
-    const meta = document.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
-    return { title: document.title, metaDescription: clean(meta), headings, navLinks, ctas, formsSummary, bodyText };
+      .map((heading) => clean(heading.textContent))
+      .filter((text) => text.length > 1)
+      .slice(0, 25);
+    return {
+      title: document.title,
+      headings,
+      bodyText: clean(document.body?.innerText || "").slice(0, 5000),
+      elements,
+    };
   });
-
-  const screenshot = await page.screenshot({ type: "jpeg", quality: 72 });
-
-  let blockedReason: string | null = null;
-  const probe = `${data.title} ${data.bodyText.slice(0, 600)}`;
-  if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
-    blockedReason = `The site answered HTTP ${httpStatus}, which usually means automated browsers are blocked.`;
-  } else if (data.bodyText.length < 400 && BOT_WALL_PATTERNS.some((p) => p.test(probe))) {
-    blockedReason = "The site showed a bot-protection or verification page instead of its content.";
-  } else if (httpStatus !== null && httpStatus >= 400) {
-    blockedReason = `The page returned HTTP ${httpStatus}.`;
-  }
-
-  return { requestedUrl: url, finalUrl: page.url(), httpStatus, loadMs, ...data, screenshot, blockedReason };
+  return { url: page.url(), ...data };
 }
 
-/** Same-origin, de-duplicated links that are plausible journeys (not assets, mail, tel, logout...). */
-export function candidateLinks(capture: PageCapture, origin: string, max = 25): { text: string; href: string }[] {
-  const seen = new Set<string>();
-  const out: { text: string; href: string }[] = [];
-  const skip = /(logout|sign-?out|delete|unsubscribe|\.(pdf|zip|png|jpe?g|gif|svg|mp4|dmg|exe)(\?|$))/i;
-  for (const l of capture.navLinks) {
-    let u: URL;
-    try {
-      u = new URL(l.href);
-    } catch {
-      continue;
-    }
-    if (u.origin !== origin || skip.test(u.pathname)) continue;
-    u.hash = "";
-    const key = u.toString();
-    if (key === capture.finalUrl.split("#")[0] || seen.has(key)) continue;
-    seen.add(key);
-    out.push({ text: l.text.slice(0, 80), href: key });
-    if (out.length >= max) break;
+export async function shoot(page: Page): Promise<Buffer> {
+  try {
+    return await page.screenshot({ type: "jpeg", quality: 58, animations: "disabled" });
+  } catch {
+    return Buffer.alloc(0);
   }
-  return out;
 }
