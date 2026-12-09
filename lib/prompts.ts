@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.4";
+export const PROMPT_VERSION = "phase0-prompts-v0.5";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -31,7 +31,7 @@ export const JOURNEY_SYSTEM = `${SHARED}
 
 Your job: take the next actions for ONE use case. You are logged out, on a desktop browser, acting as the persona. You see a list of controls with ids. You do not see a screenshot in this step.
 
-Return up to 3 actions that move the task forward. Prefer this order when it fits the task: dismiss nothing yourself (cookie banners are already handled), use the search or filters, type a realistic query from the scenario, set dates or guest counts, open a result, add to cart if the task needs it.
+Return up to 3 actions that move the task forward. For a search task, the first action is typing the place into the main search box (Where to, Destination, Search, Location). Do not start by clicking a city name in the header or a shortcut chip; those often do not fill the box. After that, set dates, open a result, or add to cart as the task needs. Cookie banners are already handled.
 
 Allowed: click, type, select, press (Enter, Escape, Tab, arrows), scroll, navigate (same-site http URL only), wait, done, stop.
 Each click or type must use a targetId from the current element list.
@@ -43,7 +43,7 @@ Hard stops, which you must not attempt:
 - Captcha or a bot wall: action "stop" with status "blocked".
 
 When the expected outcome is visible on a new screen (the address changed, or a results list is on screen), action "done" with status "completed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
-If a message says an action already ran, or that two actions are alternating, do not repeat that pair. After typing a place into a search box, wait for the suggestion list and choose the matching row before pressing Search. A shortcut that does not fill the field is a reason to use the field, not to click the shortcut again.
+If a click did not change the page, or the page showed an error, do not click that control again and do not press Search to continue that attempt. Type into the main search box instead. If a message says an action already ran, or that two actions are alternating, do not repeat that pair by another route. After typing a place, the browser selects a suggestion for you; do not press Search until that has happened.
 Do not invent a targetId. If the control you need is not listed, scroll once and stop the batch so you can look again.`;
 
 export const EVALUATION_SYSTEM = `${SHARED}
@@ -64,7 +64,8 @@ Rules:
 - Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings. Do not describe "search loop" or "the agent clicked twice" as a usability problem.
 - When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
 - Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
-- 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable.
+- A partial journey still needs findings when a screenshot shows a site problem: an error message, a control that did nothing, or text such as "please select a destination". Report that observed issue. Do not return an empty findings list in that case. Do not blame the site for a skipped or repeated agent action.
+- 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable only when no screenshot shows an error, a broken page, or a control that failed to do what its label says.
 - 2 to 5 strengths.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.
 - Do not repeat a measured HTTP 404/500 finding already listed in the prompt.`;

@@ -7,6 +7,51 @@ export function isSearchField(field: { name?: string; role?: string; type?: stri
   return /\b(where to|where\b|destination|search|location|city|going|check-?in|hotel)\b/.test(blob);
 }
 
+export interface SuggestionCandidate {
+  id: string;
+  text: string;
+  hint: string;
+  role: string;
+  tag: string;
+  nearInput: boolean;
+  ancestorHint: string;
+}
+
+const STRUCTURAL = /suggest|autocomplete|typeahead|listbox|pac-item|combobox|geoSuggest/i;
+const POPUP = /popup|dropdown/i;
+
+/**
+ * Rows that look like autocomplete suggestions. Parents that merely wrap
+ * those rows are dropped, so a div/span popup (no role=option, no li) still
+ * yields one clickable row per place.
+ */
+export function suggestionRows(candidates: readonly SuggestionCandidate[], query: string): SuggestionCandidate[] {
+  const wanted = query.trim().toLowerCase();
+  const matched = candidates.filter((candidate) => {
+    const text = candidate.text.trim();
+    if (!text || text.length > 160) return false;
+    if (/^[●•⋯….\s]+$/.test(text)) return false;
+    if (candidate.tag === "input" || candidate.tag === "textarea") return false;
+    const hint = `${candidate.hint} ${candidate.ancestorHint} ${candidate.role}`;
+    const structural = candidate.role === "option" || STRUCTURAL.test(hint) || (POPUP.test(hint) && text.length <= 80);
+    if (structural) return true;
+    return Boolean(candidate.nearInput && wanted && text.toLowerCase().includes(wanted));
+  });
+  return matched.filter((row) => {
+    const deeperSameText = matched.some(
+      (other) => other.id !== row.id && other.text === row.text && other.ancestorHint.length > row.ancestorHint.length,
+    );
+    if (deeperSameText) return false;
+    const wrapsAnotherRow = matched.some((other) => {
+      if (other.id === row.id || other.text.length >= row.text.length || !row.text.includes(other.text)) return false;
+      // A suffix such as ", Karnataka, India" must not discard "Bangalore, Karnataka, India".
+      if (wanted && row.text.toLowerCase().includes(wanted) && !other.text.toLowerCase().includes(wanted)) return false;
+      return other.text.length >= 12;
+    });
+    return !wrapsAnotherRow;
+  });
+}
+
 /** Index of the suggestion a person would pick for this query, or -1. */
 export function pickSuggestion(options: readonly string[], query: string): number {
   const wanted = query.trim().toLowerCase();

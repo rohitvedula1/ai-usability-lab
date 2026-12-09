@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { completionSupported, isAgentProblem, isAgentSideFinding } from "../lib/evidence.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection } from "../lib/progress.ts";
-import { findingContradictsScreenshot, isSearchField, pickSuggestion } from "../lib/suggestions.ts";
+import { findingContradictsScreenshot, isSearchField, pickSuggestion, suggestionRows, type SuggestionCandidate } from "../lib/suggestions.ts";
+import { newSiteError } from "../lib/evidence.ts";
 import { fallbackModelList, isTransientFetchError, retryWouldExceed } from "../lib/llm.ts";
 import { geminiResponseSchema } from "../lib/json-schema.ts";
 import { DiscoveryOutput } from "../lib/schemas.ts";
@@ -61,6 +62,34 @@ test("alternating city and search clicks are rejected as a loop", () => {
   assert.equal(alternatingRejection([city, search], city), null);
   assert.match(alternatingRejection([city, search, city], search) || "", /alternating/);
   assert.match(alternatingRejection([city, search, city, search], city) || "", /alternating|already repeated/);
+});
+
+test("a div and span suggestion popup is detected, including the OYO row shape", () => {
+  const row = (id: string, text: string, hint: string, ancestorHint: string): SuggestionCandidate => ({
+    id,
+    text,
+    hint,
+    role: "",
+    tag: "span",
+    nearInput: true,
+    ancestorHint,
+  });
+  const rows = suggestionRows(
+    [
+      row("popup", "Bangalore, Karnataka, India Mangalore, Karnataka, India Majestic, Bengaluru", "d-popup geoSuggestionsList", ""),
+      row("city", "Bangalore, Karnataka, India", "geoSuggestionsList__locationName", "d-popup geoSuggestionsList oyo-row"),
+      row("wrap", "Bangalore, Karnataka, India", "geoSuggestionsList__locationText", "d-popup geoSuggestionsList"),
+      row("other", "Mangalore, Karnataka, India", "geoSuggestionsList__locationName", "d-popup geoSuggestionsList oyo-row"),
+      row("area", "Majestic, Bengaluru", "geoSuggestionsList__locationName", "d-popup geoSuggestionsList oyo-row"),
+      row("suffix", ", Karnataka, India", "geoSuggestionsList__locationName", "d-popup geoSuggestionsList oyo-row"),
+    ],
+    "Bangalore",
+  );
+  assert.ok(rows.some((item) => item.text === "Bangalore, Karnataka, India"));
+  assert.equal(rows.some((item) => item.text.startsWith("Bangalore, Karnataka, India Mangalore")), false);
+  assert.equal(pickSuggestion(rows.map((item) => item.text), "Bangalore"), rows.findIndex((item) => item.text === "Bangalore, Karnataka, India"));
+  assert.equal(newSiteError("Where to?", "Where to? Please select a destination from the list"), "Please select a destination from the list");
+  assert.equal(newSiteError("Please select a destination from the list", "Please select a destination from the list"), null);
 });
 
 test("autocomplete picks the typed city and search fields are recognized", () => {

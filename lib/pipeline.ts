@@ -361,7 +361,7 @@ function worstSeverity(status: TaskStatus, severities: number[]): number | null 
 
 function measuredFindings(
   personas: DiscoveryOutput["personas"],
-  useCases: { id: string; persona_id: string }[],
+  useCases: { id: string; persona_id: string; title?: string }[],
   outcomes: JourneyOutcome[],
 ): EvaluationOutput["findings"] {
   const findings: EvaluationOutput["findings"] = [];
@@ -369,28 +369,50 @@ function measuredFindings(
     const useCase = useCases.find((item) => item.id === outcome.useCaseId);
     for (const step of outcome.steps) {
       const match = step.problem?.match(/^HTTP (404|410|5\d\d)$/);
-      if (!match || !step.screenshotId || !useCase) continue;
-      findings.push({
-        title: `Page returned HTTP ${match[1]}`,
-        persona_id: useCase.persona_id,
-        use_case_id: useCase.id,
-        screenshot_id: step.screenshotId,
-        page_url: step.url,
-        evidence_type: "observed",
-        observation: `Opening ${step.url} returned HTTP ${match[1]}. The screenshot is the page the browser received.`,
-        heuristic: NNG_HEURISTICS[8],
-        why_it_matters: `${personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona"} cannot complete "${useCase.id}" when the page does not load.`,
-        recommendation: "Fix the link or the server error, and show a recovery path when a page is missing.",
-        severity: 5,
-        confidence: "high",
-      });
+      if (match && step.screenshotId && useCase) {
+        findings.push({
+          title: `Page returned HTTP ${match[1]}`,
+          persona_id: useCase.persona_id,
+          use_case_id: useCase.id,
+          screenshot_id: step.screenshotId,
+          page_url: step.url,
+          evidence_type: "observed",
+          observation: `Opening ${step.url} returned HTTP ${match[1]}. The screenshot is the page the browser received.`,
+          heuristic: NNG_HEURISTICS[8],
+          why_it_matters: `${personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona"} cannot complete "${useCase.id}" when the page does not load.`,
+          recommendation: "Fix the link or the server error, and show a recovery path when a page is missing.",
+          severity: 5,
+          confidence: "high",
+        });
+      }
+      if (step.siteError && step.screenshotId && useCase && !step.agentIssue) {
+        const personaName = personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona";
+        findings.push({
+          title: `The page said “${step.siteError}”`,
+          persona_id: useCase.persona_id,
+          use_case_id: useCase.id,
+          screenshot_id: step.screenshotId,
+          page_url: step.url,
+          evidence_type: "observed",
+          observation: `After ${step.action} on “${step.target}”, the page showed “${step.siteError}”. That text is in the screenshot.`,
+          heuristic: NNG_HEURISTICS[0],
+          why_it_matters: `${personaName} hit this message while trying to ${useCase.title || "complete the task"}. The control they used did not commit the choice the message asks for.`,
+          recommendation: "Make the control that was used apply the choice, or show how to pick from the list before continuing.",
+          severity: 3,
+          confidence: "high",
+        });
+      }
     }
   }
   return findings;
 }
 
 function duplicatesMeasured(finding: EvaluationOutput["findings"][number], measured: EvaluationOutput["findings"]): boolean {
-  return measured.some((item) => item.page_url === finding.page_url && item.severity === 5 && /404|410|50\d/.test(`${finding.title} ${finding.observation}`));
+  return measured.some((item) => {
+    const httpDuplicate = item.page_url === finding.page_url && item.severity === 5 && /404|410|50\d/.test(`${finding.title} ${finding.observation}`);
+    const sameShot = item.screenshot_id === finding.screenshot_id && item.observation.length > 20 && finding.observation.toLowerCase().includes(item.observation.slice(0, 48).toLowerCase());
+    return httpDuplicate || sameShot;
+  });
 }
 
 function evaluationPrompt(

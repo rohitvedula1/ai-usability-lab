@@ -39,6 +39,9 @@ export class LlmJourneyDriver implements JourneyDriver {
       `The task is done when: ${ctx.useCase.success_criteria}`,
       `Hints (goals, not selectors): ${ctx.useCase.task_hints.join("; ") || "(none)"}`,
       `Actions taken so far: ${ctx.stepCount} of ${ctx.maxSteps}.`,
+      /search|find|stay|hotel|destination|where/i.test(`${ctx.useCase.title} ${ctx.useCase.scenario} ${ctx.useCase.task_hints.join(" ")}`)
+        ? "This is a search task. Your first action must be typing the place into the main search box (Where to, Destination, or Search). Do not click a city in the header or a shortcut chip first. If a click did nothing or the page showed an error, do not press Search and do not try that control another way."
+        : "",
       ctx.stuck ? `Do not repeat yourself. ${ctx.stuck}` : "",
       `Recent steps:\n${history || "(none)"}`,
       untrusted(

@@ -151,6 +151,8 @@ export interface JourneyStep {
   problem: string | null;
   /** True when the problem is our browser or planner, not a defect in the site. */
   agentIssue?: boolean;
+  /** Error text the site showed on this step, copied from the page. */
+  siteError?: string | null;
 }
 
 export type ReportUseCase = DiscoveryOutput["use_cases"][number] & {
