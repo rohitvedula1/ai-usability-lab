@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignCompletedNote, completionSupported, isAgentProblem, isAgentSideFinding, isTransientLoadingFinding, resultsVisible } from "../lib/evidence.ts";
+import {
+  adjustedConfidence,
+  alignCompletedNote,
+  completionSupported,
+  isAgentProblem,
+  isAgentSideFinding,
+  isGenericFinding,
+  isTransientLoadingFinding,
+  resultsVisible,
+  specificResultNote,
+} from "../lib/evidence.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection } from "../lib/progress.ts";
 import { findingContradictsScreenshot, isSearchField, pickSuggestion, suggestionRows, type SuggestionCandidate } from "../lib/suggestions.ts";
 import { newSiteError } from "../lib/evidence.ts";
@@ -78,6 +88,35 @@ test("completion needs a new url, results, or a genuinely different screen", () 
       observation: "The page was still showing skeleton placeholders when the wait ended.",
     }),
     false,
+  );
+  assert.equal(
+    isGenericFinding({
+      title: "Dense Filtering Sidebar with Multiple Nested Elements",
+      observation: "The filter sidebar packs neighbourhood pills, price sliders and checkboxes tightly and causes cognitive overload.",
+      recommendation: "Use collapsible sections.",
+    }),
+    true,
+  );
+  assert.equal(
+    isGenericFinding({
+      title: "City shortcut does not fill the search box",
+      observation: "Clicking Bangalore leaves Where to? empty and the page says Please select a destination.",
+    }),
+    false,
+  );
+  const chennai = "139 OYOs in Chennai Hotel One rating 4.2 ₹1200 Hotel Two rating 4.5 ₹980";
+  assert.equal(specificResultNote(chennai, "Hotels in Chennai"), "Chennai results loaded with 139 OYOs, prices and ratings.");
+  const aligned = alignCompletedNote("Hotels are displayed with prices and ratings.", chennai, false, true, "Hotels in Chennai");
+  assert.equal(aligned.status, "completed");
+  assert.equal(aligned.notes, "Chennai results loaded with 139 OYOs, prices and ratings.");
+  assert.equal(
+    adjustedConfidence({
+      confidence: "high",
+      evidence_type: "ai_interpretation",
+      title: "Dense sidebar",
+      observation: "The layout feels busy.",
+    }),
+    "medium",
   );
 });
 

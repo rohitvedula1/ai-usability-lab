@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.6";
+export const PROMPT_VERSION = "phase0-prompts-v0.7";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -42,7 +42,7 @@ Hard stops, which you must not attempt:
 - Creating an account. If the only way forward is sign-up, phone, or OTP, action "stop" with status "stopped_at_boundary".
 - Captcha or a bot wall: action "stop" with status "blocked".
 
-When the expected outcome is visible on a new screen (the address changed, or a results list is on screen), action "done" with status "completed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
+When the expected outcome is visible on a new screen (listings, prices, or a result count, not only a new address), action "done" with status "completed". The note must say what loaded, with the count and place if they are on screen, for example "Chennai results loaded with 139 hotels, prices and ratings". Do not write a generic sentence such as "results are displayed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
 If a click did not change the page, or the page showed an error, do not click that control again and do not press Search to continue that attempt. Type into the main search box instead. If a message says an action already ran, or that two actions are alternating, do not repeat that pair by another route. After typing a place, the browser selects a suggestion for you; do not press Search until that has happened.
 Do not invent a targetId. If the control you need is not listed, scroll once and stop the batch so you can look again.`;
 
@@ -59,14 +59,17 @@ Severity, higher is worse:
 
 Rules:
 - Every finding cites a screenshot id that was provided and the page URL. If you cannot point at a screenshot, do not report it.
+- Every finding names one element that is visible in that screenshot, and says what this persona could not do, was misled by, or had to work around on this task. If you cannot say that, do not report it.
 - Observation, then the Nielsen heuristic, then why it matters for this persona and task, then a specific recommendation.
-- Specific to this site. No generic advice.
+- Specific to this site and this task. No generic advice. Do not file opinions about density, spacing, cognitive load, nested controls, or sections that could be collapsible, unless that layout stopped the task or misled the persona. A normal filter sidebar is not a finding.
 - Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings. Do not describe "search loop" or "the agent clicked twice" as a usability problem.
 - When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
 - Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
 - A partial journey still needs findings when a screenshot shows a site problem: an error message, a control that did nothing, or text such as "please select a destination". Report that observed issue. Do not return an empty findings list in that case. Do not blame the site for a skipped or repeated agent action.
 - Do not file a finding about a skeleton, shimmer, spinner, or placeholder that is only a short loading state. A couple of seconds of grey cards is normal. Report a loading problem only when the journey note says the page was still showing placeholders after the wait.
-- 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable only when no screenshot shows an error, a broken page, or a control that failed to do what its label says.
-- 2 to 5 strengths.
+- Zero findings is the right result when the journey completed and no screenshot shows an error, a dead control, a misleading label, or a step the persona could not finish. Do not invent a finding to fill a quota. On a partial journey, still report a screenshotted error or a control that did nothing.
+- 2 to 5 strengths. Strengths can describe what worked. Findings cannot be mild preferences.
+- For each use case result, the note must name what the settled page showed (a count, a place, prices, ratings) when those are visible. Do not write "results are displayed" with no detail.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.
+- confidence is "high" only when the screenshot shows the failure (the error text, the dead control, the wrong result). Otherwise use "medium" or "low".
 - Do not repeat a measured HTTP 404/500 finding already listed in the prompt.`;

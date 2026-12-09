@@ -245,7 +245,7 @@ export async function runUseCaseJourney(opts: {
               successCriteria: opts.useCase.success_criteria,
               stillLoading: lastSettle.stillLoading,
             });
-            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow);
+            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow, now.title);
             status = aligned.status;
             notes = aligned.notes;
           }
@@ -407,7 +407,7 @@ export async function runUseCaseJourney(opts: {
       stillLoading: lastSettle.stillLoading,
     });
     if (status === "completed") {
-      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced);
+      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced, endSnap.title);
       status = aligned.status;
       notes = aligned.notes;
       evidenced = status === "completed";

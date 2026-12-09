@@ -2,6 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { computeUsabilityScore, SCORE_RUBRIC_VERSION } from "../lib/score.ts";
 
+test("a completed task with no findings scores 1", () => {
+  const s = computeUsabilityScore({
+    findingSeverities: [],
+    useCases: [{ status: "completed", worstSeverity: null }],
+  });
+  assert.equal(s.value, 1);
+  assert.equal(s.applicable, true);
+});
+
 test("a clean site with completed tasks scores low", () => {
   const s = computeUsabilityScore({
     findingSeverities: [2, 1, 1, 1],

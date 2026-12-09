@@ -106,6 +106,12 @@ export function completionSupported(input: CompletionInput): boolean {
   return newResults || (moved && shifted && input.endText.length > 800);
 }
 
+function joinAnd(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] || "";
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 function criteriaOverlap(criteria: string, page: string): number {
   const skip = new Set(["that", "this", "with", "from", "page", "user", "they", "their", "shows", "shown", "visible", "displayed"]);
   const words = criteria
@@ -127,12 +133,60 @@ export function isTransientLoadingFinding(parts: { title: string; observation: s
   return !persistent;
 }
 
+const AESTHETIC =
+  /cognitive (?:overload|load)|visual (?:hierarchy|clutter|noise|density)|whitespace|too (?:dense|cramped|busy|tight)|densely|nested elements|collapsib|overwhelming|scanab|information overload|tightly|packs?\b[^.]{0,50}\btight|aesthetic|hard to scan|a lot of (?:options|filters|information)/i;
+
+const TASK_IMPACT =
+  /couldn'?t|cannot |unable to|failed to|did not |didn't |does not |doesn't |error|404|410|broken|nothing happened|did nothing|misled|misleading|wrong (?:price|date|result|hotel|listing)|had to |workaround|blocked|prevented|stopped |could not |leaves? [^.]{0,40}empty|not (?:fill|apply|open|load|show)|page (?:said|showed)|please select|select a /i;
+
+/** Opinion about density or layout that never says what the task could not do. */
+export function isGenericFinding(parts: { title: string; observation: string; why_it_matters?: string; recommendation?: string }): boolean {
+  const blob = `${parts.title}\n${parts.observation}\n${parts.why_it_matters ?? ""}\n${parts.recommendation ?? ""}`;
+  if (TASK_IMPACT.test(blob)) return false;
+  return AESTHETIC.test(blob);
+}
+
+/** High confidence needs a visible failure. Weaker evidence is capped. */
+export function adjustedConfidence(finding: {
+  confidence: "high" | "medium" | "low";
+  evidence_type: string;
+  observation: string;
+  title: string;
+}): "high" | "medium" | "low" {
+  if (finding.evidence_type === "unverified_hypothesis") return "low";
+  const grounded = /[₹$€£]\s?\d|\b\d[\d,]*\s+(?:oyo|hotels?|results?)|“[^”]{4,}”|"[^"]{4,}"|error|404|did not|didn't|couldn|nothing happened|please select/i.test(
+    `${finding.title} ${finding.observation}`,
+  );
+  if (finding.confidence === "high" && (finding.evidence_type !== "observed" || !grounded)) return "medium";
+  return finding.confidence;
+}
+
+/** "Chennai results loaded with 139 OYOs, prices and ratings." Counts come from the page, not the planner. */
+export function specificResultNote(endText: string, endTitle: string): string | null {
+  const sample = `${endTitle} ${endText}`.replace(/\s+/g, " ").trim();
+  const count = sample.match(/\b(\d[\d,]*)\s+(OYOs?|hotels?|results?|rooms?|properties|products?|items?|listings?|books?)\b/i);
+  const place = sample.match(/\b(?:in|for)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/);
+  const prices = /[₹$€£]\s?\d/.test(sample);
+  const ratings = /\brating\b|\b\d\.\d\b|\/\s*5/i.test(sample);
+  const extras = [prices ? "prices" : "", ratings ? "ratings" : ""].filter(Boolean);
+  if (count && place) {
+    return `${place[1]} results loaded with ${joinAnd([`${count[1]} ${count[2]}`, ...extras])}.`;
+  }
+  if (count) {
+    const tail = extras.length ? ` with ${extras.join(" and ")}` : "";
+    return `${count[1]} ${count[2]} loaded${tail}.`;
+  }
+  if (place && extras.length) return `${place[1]} results loaded with ${extras.join(" and ")}.`;
+  return null;
+}
+
 /** Keep a completed status only when the note matches the settled page. */
 export function alignCompletedNote(
   note: string,
   endText: string,
   stillLoading: boolean,
   evidenced: boolean,
+  endTitle = "",
 ): { status: "completed" | "partial"; notes: string } {
   if (!evidenced || stillLoading) {
     return {
@@ -142,6 +196,8 @@ export function alignCompletedNote(
         : "Not marked completed: the address changed, but the settled page did not show the listings, prices, or ratings the task needed.",
     };
   }
+  const specific = specificResultNote(endText, endTitle);
+  if (specific) return { status: "completed", notes: specific };
   const claimsPrices = /\bprices?\b/i.test(note);
   const claimsRatings = /\bratings?\b/i.test(note);
   const hasPrices = /[₹$€£]\s?\d/.test(endText);

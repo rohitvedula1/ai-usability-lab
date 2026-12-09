@@ -18,7 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { isAgentSideFinding, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { adjustedConfidence, isAgentSideFinding, isGenericFinding, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
@@ -239,14 +239,29 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const cited = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
     const agentSide = cited.filter((finding) => isAgentSideFinding(finding));
     const loadingNotes = cited.filter((finding) => !isAgentSideFinding(finding) && isTransientLoadingFinding(finding));
+    const generic = cited.filter(
+      (finding) => !isAgentSideFinding(finding) && !isTransientLoadingFinding(finding) && isGenericFinding(finding),
+    );
     const contradicted = cited.filter(
-      (finding) => !isAgentSideFinding(finding) && !isTransientLoadingFinding(finding) && findingContradictsScreenshot(finding, screenshots),
+      (finding) =>
+        !isAgentSideFinding(finding) &&
+        !isTransientLoadingFinding(finding) &&
+        !isGenericFinding(finding) &&
+        findingContradictsScreenshot(finding, screenshots),
     );
     const modelFindings = cited.filter(
-      (finding) => !isAgentSideFinding(finding) && !isTransientLoadingFinding(finding) && !findingContradictsScreenshot(finding, screenshots),
+      (finding) =>
+        !isAgentSideFinding(finding) &&
+        !isTransientLoadingFinding(finding) &&
+        !isGenericFinding(finding) &&
+        !findingContradictsScreenshot(finding, screenshots),
     );
     const findings = [...measured, ...modelFindings]
-      .map((finding) => ({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }))
+      .map((finding) => ({
+        ...finding,
+        severity: Math.min(5, Math.max(1, Math.round(finding.severity))),
+        confidence: adjustedConfidence(finding),
+      }))
       .sort((a, b) => b.severity - a.severity)
       .slice(0, 12)
       .map((finding, index) => ({ ...finding, id: `F${index + 1}` }));
@@ -317,6 +332,9 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           : []),
         ...(loadingNotes.length > 0
           ? [`${loadingNotes.length} model finding(s) were dropped because they described a brief loading skeleton or spinner, not a page that failed to render.`]
+          : []),
+        ...(generic.length > 0
+          ? [`${generic.length} model finding(s) were dropped because they were general layout opinions (density, clutter, cognitive load) and did not say what the task could not do.`]
           : []),
       ],
       screenshots,
