@@ -26,6 +26,7 @@ import {
   resultClickRejection,
   openedEditionNote,
   resultPreference,
+  unfinishedCartNote,
   sameResultsStep,
   abandonsToHome,
   foreignEdition,
@@ -113,6 +114,13 @@ export interface JourneyDriver {
   next(ctx: DriverContext): Promise<ActionBatch>;
 }
 
+export interface JourneyTraceEntry {
+  call: number;
+  url: string;
+  decided: string;
+  result: string;
+}
+
 export interface JourneyOutcome {
   useCaseId: string;
   status: TaskStatus;
@@ -121,6 +129,8 @@ export interface JourneyOutcome {
   finalUrl: string;
   /** False when a "completed" status would not match the page that was left on screen. */
   evidenced: boolean;
+  /** Planner decisions and action results. Stored on the run, not shown in the report. */
+  trace?: JourneyTraceEntry[];
 }
 
 interface PerformResult {
@@ -403,6 +413,24 @@ export async function runUseCaseJourney(opts: {
       });
       return /\/cart\b/i.test(page.url());
     };
+    const clickAddAndOpenCart = async (): Promise<"added" | "missing" | "failed"> => {
+      await settlePage(page, 4_000).catch(() => lastSettle);
+      const clicked = await page
+        .evaluate(() => {
+          const label = (node: Element) => (node.textContent || "").replace(/\s+/g, " ").trim();
+          const add = Array.from(document.querySelectorAll("button, a, [role='button']")).find((node) => /\badd to cart\b/i.test(label(node)) && !/\bbuy now\b/i.test(label(node)));
+          if (!(add instanceof HTMLElement)) return false;
+          add.click();
+          return true;
+        })
+        .catch(() => false);
+      if (!clicked) return "missing";
+      await settleAddToCart(page).catch(() => {});
+      const signal = await waitForAdd();
+      if (signal !== "none") sawAddToast = true;
+      const opened = await openCart();
+      return opened ? "added" : "failed";
+    };
     const finishNote = (text: string, title: string, url: string, evidencedNow: boolean, stillLoading: boolean) => {
       const aligned = alignCompletedNote(
         notes,
@@ -420,6 +448,12 @@ export async function runUseCaseJourney(opts: {
       notes = aligned.notes;
     };
     const SKIP_BUDGET = 8;
+    const trace: JourneyTraceEntry[] = [];
+    const remember = (decided: string, result: string) => {
+      if (trace.length >= 16) trace.shift();
+      trace.push({ call, url: page.url().slice(0, 200), decided: decided.slice(0, 160), result: result.slice(0, 200) });
+    };
+    let triedAdd = false;
     let stuck = "";
     let repeatSkips = 0;
     let transientTries = 0;
@@ -472,6 +506,37 @@ export async function runUseCaseJourney(opts: {
         continue;
       }
       snap = await snapshotPage(page);
+      if (shopTask && searchedFor && isProductUrl(page.url()) && !triedAdd) {
+        const openStep = [...steps].reverse().find((step) => /^Opened “/.test(step.note) && !/went back/.test(step.note));
+        if (openStep && !isProductUrl(openStep.url)) {
+          const shot = await capture(`${opts.useCase.id} product page`, true);
+          openStep.url = page.url();
+          if (shot) openStep.screenshotId = shot;
+          const detail = openedEditionNote(snap.productTitle || searchedFor, `${snap.bodyText}\n${snap.productDetails}`);
+          if (detail) openStep.note = detail;
+        }
+        const editionOnPage = await editionNow(snap);
+        if (editionOnPage && !returnedForEdition) {
+          returnedForEdition = true;
+          if (openStep) {
+            openStep.resultIssues = [];
+            openStep.note = alignStepNote(openStep.note, editionOnPage, searchedFor, true);
+          }
+          remember("product page", `left the ${editionOnPage} edition`);
+          stuck = `This product is ${editionPhrase(editionOnPage)} of “${searchedFor}”. Go back to the results and open a different result.`;
+          await page.goBack({ timeout: 8_000 }).catch(() => {});
+          continue;
+        }
+        if (!editionOnPage) {
+          triedAdd = true;
+          const added = await clickAddAndOpenCart();
+          remember("add to cart", added);
+          if (added === "added") break;
+          notes = unfinishedCartNote(snap.productTitle || searchedFor, added === "missing" ? "no-button" : "not-opened");
+          status = "partial";
+          break;
+        }
+      }
       let batch: ActionBatch;
       try {
         batch = await opts.driver.next({
@@ -515,6 +580,7 @@ export async function runUseCaseJourney(opts: {
       call += 1;
 
       const actions = (batch.actions ?? []).slice(0, 3);
+      remember(actions.map((action) => [action.type, action.targetId, action.text, action.key].filter(Boolean).join(" ")).join(" | ") || "(empty)", actions.length ? "started" : "no action");
       if (actions.length === 0) {
         idlePlans += 1;
         if (shouldSubmitSearch({ shop: shopTask, query: searchedFor, sawResults, idlePlans })) continue;
@@ -655,6 +721,7 @@ export async function runUseCaseJourney(opts: {
             : offPage || language || dead || searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
+          remember(action.type, rejection);
           stuck = `${rejection} Try a different control on the current page.`;
           if (repeatSkips >= SKIP_BUDGET) {
             notes = "Stopped after several skipped actions. Those skips were not counted as task steps. Counted as partial, not as a site failure.";
@@ -705,6 +772,7 @@ export async function runUseCaseJourney(opts: {
             : null;
         const agentIssue = isAgentProblem(problem);
         if (performed.skipped || (agentIssue && !performed.meaningful)) {
+          remember(performed.label, performed.skipped || performed.problem || "skipped");
           stuck = performed.skipped || "That control is not on the page anymore. Use a control that is visible now.";
           replan = true;
           break;
@@ -719,6 +787,7 @@ export async function runUseCaseJourney(opts: {
           problem,
           agentIssue,
         });
+        remember(performed.label, `${page.url()} ${performed.note || performed.problem || "ok"}`);
         notePlaceholders();
         const afterSnap = await snapshotPage(page).catch(() => snap);
         if (action.type === "click") await dismissSignIn(page).catch(() => {});
@@ -985,13 +1054,15 @@ export async function runUseCaseJourney(opts: {
     if (!notes) {
       notes = actionsDone >= opts.maxSteps
         ? "Stopped at the step cap before the task was clearly finished. Counted as partial, not as a failure."
-        : "The journey ended before the expected outcome was confirmed.";
+        : shopTask && isProductUrl(page.url())
+          ? unfinishedCartNote(searchedFor, "not-opened")
+          : "The journey ended before the expected outcome was confirmed.";
       status = "partial";
     }
     const finalUrl = page.url();
     const lastStep = steps[steps.length - 1];
     if (lastStep) lastStep.url = cartStepUrl(lastStep.url, finalUrl, lastStep.target);
-    return finish(opts.useCase.id, status, notes, steps, finalUrl, evidenced);
+    return finish(opts.useCase.id, status, notes, steps, finalUrl, evidenced, trace);
   } finally {
     await safe.context.close().catch(() => {});
   }
@@ -1017,8 +1088,9 @@ function finish(
   steps: JourneyStep[],
   finalUrl: string,
   evidenced = false,
+  trace: JourneyTraceEntry[] = [],
 ): JourneyOutcome {
-  return { useCaseId, status, notes, steps, finalUrl, evidenced };
+  return { useCaseId, status, notes, steps, finalUrl, evidenced, trace };
 }
 
 async function perform(
@@ -1171,6 +1243,13 @@ async function perform(
         const adopted = await adoptPopup(page, known, pinnedHost);
         if (adopted) current = adopted;
       }
+      const productHref = element.href || await locator.evaluate((el) => {
+        const link = el.closest("a");
+        return link instanceof HTMLAnchorElement ? link.href : "";
+      }).catch(() => "");
+      if (current === page && /\/(book|product)\b/i.test(productHref)) {
+        await current.waitForURL((url) => /\/(book|product)\b/i.test(url.pathname), { timeout: 12_000 }).catch(() => {});
+      }
     } else if (action.type === "type") {
       await locator.click({ timeout: 5_000 });
       await typeInto(current, locator, typedValue);
@@ -1184,8 +1263,8 @@ async function perform(
       });
     }
     await current.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
-    if (action.type === "click" && element?.href && /\/(book|product)\b/i.test(element.href)) {
-      await current.waitForURL((url) => /\/(book|product)\b/i.test(url.toString()), { timeout: 8_000 }).catch(() => {});
+    if (action.type === "click" && element?.href && /\/(book|product)\b/i.test(element.href) && !/\/(book|product)\b/i.test(current.url())) {
+      await current.waitForURL((url) => /\/(book|product)\b/i.test(url.pathname), { timeout: 12_000 }).catch(() => {});
     }
     await humanPause(current);
   } catch (error) {

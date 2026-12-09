@@ -161,6 +161,32 @@ export function concreteShopSubject(subject: string, catalog: readonly string[] 
   return named || "a matching item";
 }
 
+/** Drop persona lines that name a book the landing page does not show, and point the goal at the cart task. */
+export function alignPersonaWithTasks<P extends { id: string; name: string; context: string; primary_goal: string; evidence: string[] }>(
+  persona: P,
+  useCases: readonly (GoalFields & { persona_id: string })[],
+  catalog: readonly string[] = [],
+): P {
+  const shop = useCases.find((useCase) => useCase.persona_id === persona.id && kindOf(useCase) === "cart");
+  if (!shop) return persona;
+  const subject = goalSubject(shop);
+  if (!subject || /^a matching item$/i.test(subject) || subject.split(/\s+/).length < 2) return persona;
+  const visible = catalog.map((card) => bookTitleFromCard(card) || "").filter((title) => title.length > 2);
+  const titlesIn = (text: string) => [...text.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,6})\b/g)].map((match) => match[1]);
+  const allowed = (title: string) => {
+    if (title.toLowerCase() === persona.name.toLowerCase()) return true;
+    const low = title.toLowerCase();
+    if (low === subject.toLowerCase() || subject.toLowerCase().includes(low) || low.includes(subject.toLowerCase())) return true;
+    return visible.some((item) => item.toLowerCase() === low || item.toLowerCase().includes(low) || low.includes(item.toLowerCase()));
+  };
+  const evidence = persona.evidence.filter((line) => titlesIn(line).every(allowed));
+  let context = persona.context;
+  for (const title of titlesIn(context)) {
+    if (!allowed(title)) context = context.split(title).join(subject);
+  }
+  return { ...persona, primary_goal: `Find and add ${subject} to the cart.`, context, evidence };
+}
+
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */
 export function prepareUseCases<U extends GoalFields & { persona_id: string }>(useCases: readonly U[], siteText: string, catalog: readonly string[] = []): U[] {
   const site = siteJourney(siteText);

@@ -20,6 +20,7 @@ import {
   MISSING_COVER_RECOMMENDATION,
   normalizeModelFinding,
   openedEditionNote,
+  unfinishedCartNote,
   redundantSearchStep,
   resultPreference,
   sameResultsStep,
@@ -34,6 +35,8 @@ import {
   cartSignal,
   changedSearch,
   cleanStepNote,
+  applyPlaceholderCovers,
+  coverBytesLookPlaceholder,
   coverPlaceholder,
   isMenuLabel,
   unrelatedResult,
@@ -928,6 +931,60 @@ test("homepage placeholder covers name the books", () => {
   assert.match(issue?.observation || "", /Goodbye/);
   assert.match(issue?.observation || "", /Malgudi Days/);
   assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
+});
+
+test("a results page names a language only from the painted title", () => {
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const cards = [
+    "Atomic Habits James Clear 4.9 ₹1908 [[/book/atomic-habits-james-clear/9780735211292 Cover of Atomic Habits]]",
+    "Atomic Habits James Clear 4.8 ₹339 [[/book/atomic-habits-tamil-james-clear/9789388241908 Cover of Atomic Habits]]",
+    "Atomic Habits 4.6 ₹300 [[/book/atomic-habits-malayalam-james-clear/9789391242664 Cover of Atomic Habits (Malayalam)]]",
+    "Atomic Habits 4.7 ₹210 [[/book/atomic-habits-punjabi-james-clear/9789355436511 Cover of Atomic Habits (Punjabi)]]",
+  ];
+  const issue = resultPageIssues("Atomic Habits", cards, "", url).find((item) => /other-language/.test(item.title));
+  assert.ok(issue);
+  assert.doesNotMatch(issue?.observation || "", /Malayalam|Punjabi|Tamil/);
+  assert.match(issue?.observation || "", /Cover pictures can show other scripts that are not named here/);
+  assert.doesNotMatch(issue?.observation || "", /Page text shows/);
+});
+
+test("homepage landing cards pick up probed placeholder covers", () => {
+  const home = "https://www.bookswagon.com/";
+  const cards = applyPlaceholderCovers(
+    [
+      "Goodbye, Eri Tatsuki Fujimoto 5.0 ₹859 [[/book/goodbye-eri-tatsuki-fujimoto/9781974738939 Cover of Goodbye, Eri]]",
+      "Malgudi Days R. K. Narayan 4.8 ₹204 [[/book/malgudi-days/9788185986173 Cover of Malgudi Days]]",
+      "The Count of Monte Cristo Robin Buss 4.7 ₹573 [[/book/the-count-of-monte-cristo/9780140449266 Cover of The Count of Monte Cristo]]",
+    ],
+    [
+      "/_next/image?url=/api/cover/939/9781974738939.jpg&w=384",
+      "/_next/image?url=/api/cover/939/9788185986173.jpg&w=384",
+    ],
+  );
+  const issue = resultPageIssues("", cards, "", home).find((item) => /no cover|No Image/i.test(`${item.title} ${item.observation}`));
+  assert.equal(issue?.title, "Homepage cards have no cover");
+  assert.match(issue?.observation || "", /Goodbye/);
+  assert.match(issue?.observation || "", /Malgudi/);
+  assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
+  assert.equal(coverBytesLookPlaceholder({ contentType: "image/gif", length: 0 }), true);
+  assert.equal(coverBytesLookPlaceholder({ length: 81994 }), true);
+  assert.equal(coverBytesLookPlaceholder({ contentType: "image/webp", length: 47358 }), false);
+});
+
+test("a model missing-cover finding on the results page uses the measured wording", () => {
+  const normalized = normalizeModelFinding({
+    title: "The product image is missing",
+    observation: "Several book cards on the search results page display a placeholder with 'No Image Available' instead of the actual cover art for 'The Psychology of Money'.",
+    recommendation: "Use higher resolution images.",
+    why_it_matters: "Aarav relies on cover art and visual cues to quickly verify he is selecting the correct book edition and format.",
+  });
+  assert.equal(normalized.title, "A result has no product image");
+  assert.match(normalized.observation, /The Psychology of Money/);
+  assert.match(normalized.observation, /No Image Available/);
+  assert.equal(normalized.recommendation, MISSING_COVER_RECOMMENDATION);
+  assert.doesNotMatch(normalized.why_it_matters || "", /relies on cover art/);
+  assert.equal(unfinishedCartNote("The Psychology of Money", "no-button"), "The product page for “The Psychology of Money” did not show Add to Cart, so the book was not added.");
+  assert.match(unfinishedCartNote("The Psychology of Money", "not-opened"), /was not added and the cart was not opened/);
 });
 
 test("persona evidence keeps the book title and drops a glued price", () => {

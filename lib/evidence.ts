@@ -551,6 +551,13 @@ export function openedEditionNote(title: string, pageText: string): string | nul
   return `Opened “${name}” (${bits.join(", ")}).`;
 }
 
+/** Why a cart task that reached the product page did not finish. */
+export function unfinishedCartNote(title: string, reason: "no-button" | "not-opened"): string {
+  const name = title.trim() || "this book";
+  if (reason === "no-button") return `The product page for “${name}” did not show Add to Cart, so the book was not added.`;
+  return `The product page for “${name}” opened, but the book was not added and the cart was not opened.`;
+}
+
 /** A quoted card in persona evidence keeps the book title and drops a glued price. */
 export function cleanPersonaEvidence(text: string): string {
   return text.replace(/['"]([^'"]{8,120})['"]/g, (full, inner: string) => {
@@ -653,6 +660,25 @@ export function coverPlaceholder(src: string, contentType = "", base = "https://
   if (!coverFile) return false;
   if (/image\/gif/i.test(contentType) || /^GIF8/i.test(file.magic || "")) return true;
   return file.length === 81994;
+}
+
+/** The optimized form of Bookswagon's "No Image Available" GIF, at the size the results page requests. */
+export const PLACEHOLDER_COVER_SHA256 = "e953495d9b1ac2b38482e5e748736c2f01bb7f8a9357748d1890ecd61ae43097";
+
+/** A cover response is the missing-image graphic: a GIF, the 81994-byte file, or that file's optimized bytes. */
+export function coverBytesLookPlaceholder(file: { contentType?: string; length?: number; magic?: string; sha256?: string }): boolean {
+  if (/image\/gif/i.test(file.contentType || "") || /^GIF8/i.test(file.magic || "")) return true;
+  if (file.length === 81994) return true;
+  return file.sha256 === PLACEHOLDER_COVER_SHA256;
+}
+
+/** Attach a probed placeholder file to the card that uses its ISBN. */
+export function applyPlaceholderCovers(cards: readonly string[], srcs: readonly string[]): string[] {
+  return cards.map((card) => {
+    const isbn = (card.match(/97[89]\d{10}/) || [])[0] || "";
+    if (!isbn || /no image available/i.test(card)) return card;
+    return srcs.some((src) => src.includes(isbn)) ? `${card} No Image Available` : card;
+  });
 }
 
 /** A homepage block such as "BW Top Books" or "Now Trending", not a book. */
@@ -837,11 +863,21 @@ export function issueRecommendation(title: string, observation = ""): string {
   return "Fix this so the visitor can finish the task from the page they are on.";
 }
 
-/** A model finding about a missing cover uses the same title and recommendation as the measured one. */
-export function normalizeModelFinding<T extends { title: string; observation: string; recommendation?: string }>(finding: T): T {
+/** A model finding about a missing cover uses the measured title, wording, and recommendation. */
+export function normalizeModelFinding<T extends { title: string; observation: string; recommendation?: string; why_it_matters?: string }>(finding: T): T {
   const blob = `${finding.title}\n${finding.observation}`;
   if (!/missing product image|no image available|cover image|product image is missing|image in cart|has no cover/i.test(blob)) return finding;
-  return { ...finding, title: "The product image is missing", recommendation: MISSING_COVER_RECOMMENDATION };
+  const onResults = /search results|results page|result card/i.test(blob) && !/\bcart\b/i.test(blob);
+  if (!onResults) return { ...finding, title: "The product image is missing", recommendation: MISSING_COVER_RECOMMENDATION };
+  const quoted = [...blob.matchAll(/['"]([^'"]{3,80})['"]/g)].map((match) => match[1]).find((text) => !/no image/i.test(text));
+  const name = quoted || "this search";
+  return {
+    ...finding,
+    title: "A result has no product image",
+    observation: `A result card for “${name}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`,
+    recommendation: MISSING_COVER_RECOMMENDATION,
+    why_it_matters: finding.why_it_matters ? "The cover is missing on the results page, so the book is harder to recognize." : finding.why_it_matters,
+  };
 }
 
 export function unrelatedResult(query: string, title: string): boolean {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
+import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -245,4 +245,31 @@ test("a section heading is replaced by the typed book, and the task starts at th
   assert.equal(nonFiction.title, "Find and add The Psychology of Money to the cart");
   assert.equal(nonFiction.scenario, shopScenario("The Psychology of Money"));
   assert.doesNotMatch(`${nonFiction.title} ${nonFiction.scenario} ${nonFiction.success_criteria}`, /non-/);
+});
+
+test("persona text follows the cart task and the books on the landing page", () => {
+  const persona = alignPersonaWithTasks(
+    {
+      id: "p1",
+      name: "Aarav",
+      context: "Aarav wants to purchase personal development books like Atomic Habits to read during his semester break.",
+      primary_goal: "Find and view a popular self-help book listing with discounted pricing.",
+      evidence: [
+        "Visible trending section featuring Atomic Habits by James Clear",
+        "The landing page prominently features bestselling titles like Atomic Habits and The Psychology of Money with discount percentages.",
+      ],
+    },
+    [{
+      persona_id: "p1",
+      title: "Find and add The Psychology of Money to the cart",
+      scenario: "Search for The Psychology of Money, open a result, and add it to the cart.",
+      success_criteria: "The cart contains The Psychology of Money.",
+      task_hints: ["search for The Psychology of Money"],
+    }],
+    ["Goodbye, Eri Tatsuki Fujimoto 5.0 ₹859", "Malgudi Days R. K. Narayan 4.8 ₹204"],
+  );
+  assert.equal(persona.primary_goal, "Find and add The Psychology of Money to the cart.");
+  assert.match(persona.context, /The Psychology of Money/);
+  assert.doesNotMatch(persona.context, /Atomic Habits/);
+  assert.equal(persona.evidence.length, 0);
 });

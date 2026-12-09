@@ -20,8 +20,8 @@ import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./jo
 import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
 import { adjustedConfidence, adjustedCoverSeverity, cleanPersonaEvidence, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
+import { alignPersonaWithTasks, prepareUseCases } from "./goals.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
-import { prepareUseCases } from "./goals.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
 import { flushRun, saveFile, setStep, setStepDetail } from "./runs.ts";
@@ -196,7 +196,8 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       `${product.category} ${product.value_proposition} ${product.core_flows.join(" ")}`,
       snap.visibleCards,
     );
-    const bounded = enforcePersonaUseCaseLimits(discovered.data.personas, shaped);
+    const aligned = discovered.data.personas.map((persona) => alignPersonaWithTasks(persona, shaped, snap.visibleCards));
+    const bounded = enforcePersonaUseCaseLimits(aligned, shaped);
     if (bounded.personas.length === 0 || bounded.useCases.length === 0) {
       throw new Error("The model did not identify a persona with a task to execute, so no findings were invented.");
     }
@@ -437,6 +438,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       await flushRun(rec.id);
       return;
     }
+    rec.journeyTrace = outcomes.map((outcome) => ({ useCaseId: outcome.useCaseId, entries: outcome.trace || [] }));
     await finish(report);
   } catch (error) {
     rec.error = error instanceof UnsafeUrlError ? error.message : `The run failed: ${publicError(error)}`;
@@ -566,7 +568,9 @@ function duplicatesMeasured(finding: EvaluationOutput["findings"][number], measu
   return measured.some((item) => {
     const httpDuplicate = item.page_url === finding.page_url && item.severity === 5 && /404|410|50\d/.test(`${finding.title} ${finding.observation}`);
     const sameShot = item.screenshot_id === finding.screenshot_id && item.observation.length > 20 && finding.observation.toLowerCase().includes(item.observation.slice(0, 48).toLowerCase());
-    return httpDuplicate || sameShot;
+    const cover = /no image|no cover|product image|missing .{0,24}image/i;
+    const sameCover = item.screenshot_id === finding.screenshot_id && cover.test(`${item.title} ${item.observation}`) && cover.test(`${finding.title} ${finding.observation}`);
+    return httpDuplicate || sameShot || sameCover;
   });
 }
 

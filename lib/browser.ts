@@ -1,9 +1,10 @@
 // Desktop Chromium that behaves like a normal browser session, with the
 // safety checks still enforced on every request: public hosts only, stay on
 // the target site for navigation, and refuse payment / personal-data posts.
+import { createHash } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
-import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, cardNeedsLanguage, coverPlaceholder, coverProbePlan, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
+import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, applyPlaceholderCovers, cardNeedsLanguage, coverBytesLookPlaceholder, coverPlaceholder, coverProbePlan, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
 import { sameSite } from "./site.ts";
 
@@ -327,6 +328,27 @@ export interface PageSnap {
 export async function snapshotPage(page: Page): Promise<PageSnap> {
   const data = await page.evaluate(() => {
     const clean = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+    const paintedText = (el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) return "";
+      const kept = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const value = node.textContent || "";
+        const re = /\S+/g;
+        let match;
+        while ((match = re.exec(value))) {
+          const range = document.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          const rect = range.getBoundingClientRect();
+          const inside = rect.width > 0 && rect.height > 0 && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1 && rect.left >= box.left - 1 && rect.right <= box.right + 1 && rect.bottom <= window.innerHeight + 1 && rect.top >= -1;
+          if (inside) kept.push(match[0]);
+        }
+      }
+      return clean(kept.join(" "));
+    };
     const visible = (el: Element) => {
       const style = getComputedStyle(el);
       if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) < 0.05) return false;
@@ -413,6 +435,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
           }
         })(),
         inView,
+        shown,
+        broken: img.complete && img.naturalWidth === 0,
         role,
       };
     });
@@ -423,7 +447,9 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .slice(0, 80);
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .slice(0, 24);
+      .sort((a, b) => b.shown - a.shown)
+      .filter((img, index, all) => all.findIndex((other) => other.src === img.src) === index)
+      .slice(0, 40);
     const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 8 && rect.height > 8;
     const visibleCards: string[] = [];
     let visiblePlaceholder = false;
@@ -448,7 +474,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       const priceBox = priceEl?.getBoundingClientRect();
       const price = priceBox && fullyIn(priceBox) ? clean(priceEl?.textContent || "") : (text.match(/(?:[₹$€£]|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/) || [])[0] || "";
       if (!price && !imageVisible) continue;
-      const headingText = clean(heading?.textContent || heading?.getAttribute("title") || "");
+      const headingText = heading instanceof HTMLElement ? paintedText(heading) : "";
       const ratingEl = link.querySelector("[aria-label*='rating' i], [class*='rating' i]");
       const ratingBox = ratingEl?.getBoundingClientRect();
       const rating = ratingBox && fullyIn(ratingBox) ? ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || "").match(/\d\.\d/) || [])[0] || "" : "";
@@ -505,17 +531,14 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     };
   });
   const covers = await placeholderCoverLabels(page, data.coverImages);
-  const visibleCards = (await annotateIsbnLanguages(page, data.visibleCards)).map((card) => {
-    const isbn = (card.match(/97[89]\d{10}/) || [])[0] || "";
-    return isbn && covers.srcs.some((src) => src.includes(isbn)) ? `${card} No Image Available` : card;
-  });
+  const visibleCards = applyPlaceholderCovers(await annotateIsbnLanguages(page, data.visibleCards), covers.srcs);
   const { coverImages: _covers, visibleCards: _cards, ...rest } = data;
   return { url: page.url(), ...rest, visibleCards, placeholderCovers: covers.main, relatedPlaceholders: covers.related };
 }
 
 const coverTypes = new WeakMap<Page, Map<string, boolean>>();
 
-async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string; role: string }[]): Promise<{ main: string[]; related: string[]; srcs: string[] }> {
+async function placeholderCoverLabels(page: Page, covers: { alt: string; src: string; role: string; broken?: boolean }[]): Promise<{ main: string[]; related: string[]; srcs: string[] }> {
   const cache = coverTypes.get(page) || new Map<string, boolean>();
   coverTypes.set(page, cache);
   const main: string[] = [];
@@ -526,8 +549,7 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
     await Promise.all(
       queue.slice(index, index + 4).map(async (cover) => {
         const upstream = upstreamImageUrl(cover.src, page.url());
-        if (!upstream || !sameSite(upstream, page.url())) return;
-        const missing = await coverIsPlaceholder(page, cache, upstream);
+        const missing = cover.broken || (upstream && sameSite(upstream, page.url()) ? await coverIsPlaceholder(page, cache, upstream, cover.src) : false);
         if (!missing && !/no image available/i.test(cover.alt)) return;
         const label = cover.alt || "No Image Available";
         srcs.push(cover.src);
@@ -539,37 +561,43 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
   return { main, related, srcs };
 }
 
-async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstream: string): Promise<boolean> {
+async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstream: string, displayed = ""): Promise<boolean> {
   const known = cache.get(upstream);
   if (known !== undefined) return known;
   let missing = false;
   try {
     const host = new URL(upstream).hostname;
     if (await hostIsPublic(host)) {
-      const head = await page.request.fetch(upstream, { method: "HEAD", timeout: COVER_PROBE_MS });
-      const type = head.headers()["content-type"] || "";
-      const length = Number(head.headers()["content-length"] || 0);
-      const plan = coverProbePlan(upstream, type, length, page.url());
-      if (plan === "placeholder") missing = true;
-      else if (plan === "peek") {
-        const response = await page.request.fetch(upstream, { timeout: COVER_PROBE_MS, headers: { Range: "bytes=0-15" } });
-        const full = Number(response.headers()["content-length"] || 0);
-        if (full > COVER_BYTE_CAP) missing = false;
-        else {
-          const bytes = Buffer.from(await response.body()).subarray(0, 16);
-          const total = Number((response.headers()["content-range"] || "").split("/")[1] || full || bytes.length);
-          missing = coverPlaceholder(upstream, response.headers()["content-type"] || type, page.url(), {
-            magic: bytes.toString("ascii"),
-            length: total > COVER_BYTE_CAP ? 0 : total,
-          });
-        }
-      }
+      missing = await probeCoverUrl(page, upstream);
+      if (!missing && displayed && displayed !== upstream) missing = await probeCoverUrl(page, displayed);
     }
   } catch {
     missing = false;
   }
   cache.set(upstream, missing);
   return missing;
+}
+
+async function probeCoverUrl(page: Page, url: string): Promise<boolean> {
+  const head = await page.request.fetch(url, { method: "HEAD", timeout: COVER_PROBE_MS }).catch(() => null);
+  const type = head && head.status() < 400 ? head.headers()["content-type"] || "" : "";
+  const length = Number(head?.headers()["content-length"] || 0);
+  if (coverBytesLookPlaceholder({ contentType: type, length })) return true;
+  if (head && head.status() < 400 && length > 8_000) return false;
+  const small = length > 0 && length <= 8_000;
+  const response = await page.request.fetch(url, { timeout: COVER_PROBE_MS, headers: small ? {} : { Range: "bytes=0-15" } }).catch(() => null);
+  if (!response || response.status() >= 400) return false;
+  const bytes = Buffer.from(await response.body()).subarray(0, small ? 8_000 : 16);
+  return bodyLooksPlaceholder(url, response.headers(), bytes, type);
+}
+
+function bodyLooksPlaceholder(url: string, headers: Record<string, string>, bytes: Buffer, fallbackType = ""): boolean {
+  const type = headers["content-type"] || fallbackType;
+  const length = Number(headers["content-length"] || (headers["content-range"] || "").split("/")[1] || bytes.length || 0);
+  const magic = bytes.subarray(0, 16).toString("ascii");
+  const sha256 = bytes.length > 0 && bytes.length <= 8_000 ? createHash("sha256").update(bytes).digest("hex") : "";
+  if (coverBytesLookPlaceholder({ contentType: type, length, magic, sha256 })) return true;
+  return coverProbePlan(url, type, length) === "placeholder" || coverPlaceholder(url, type, undefined, { magic, length: length > COVER_BYTE_CAP ? 0 : length });
 }
 
 const isbnLanguages = new WeakMap<Page, Map<string, string>>();

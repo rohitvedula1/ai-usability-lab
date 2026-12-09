@@ -205,4 +205,6 @@ export interface RunRecord {
   startedAt: number;
   error?: string;
   report?: Report;
+  /** Planner decisions and action results for this run. Not part of the report. */
+  journeyTrace?: { useCaseId: string; entries: { call: number; url: string; decided: string; result: string }[] }[];
 }
