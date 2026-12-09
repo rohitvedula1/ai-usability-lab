@@ -24,6 +24,7 @@ import {
   PLACEHOLDERS_REMAINED,
   type IssueStep,
   resultClickRejection,
+  openedEditionNote,
   resultPreference,
   sameResultsStep,
   abandonsToHome,
@@ -632,7 +633,7 @@ export async function runUseCaseJourney(opts: {
           if (!marked && href) marked = await languageForHref(page, href);
           const coverLabel = `${own || element.name} ${element.href || ""} ${marked}`.trim();
           const clickedCard = `${matched || coverLabel}${marked ? ` {{${marked}}}` : ""}`;
-          language = resultPreference(searchedFor, clickedCard, snap.visibleCards)
+          language = resultPreference(searchedFor, clickedCard, snap.visibleCards, times)
             || resultClickRejection(
               searchedFor,
               withLanguageTokens(coverLabel),
@@ -848,6 +849,12 @@ export async function runUseCaseJourney(opts: {
             await page.goBack({ timeout: 8_000 }).catch(() => {});
             replan = true;
             break;
+          }
+        }
+        if (!edition && isProductUrl(page.url()) && steps[steps.length - 1]) {
+          const detail = openedEditionNote(afterSnap.productTitle || searchedFor, `${afterSnap.bodyText}\n${afterSnap.productDetails}`);
+          if (detail && /^Opened “/.test(steps[steps.length - 1].note) && !/went back/.test(steps[steps.length - 1].note)) {
+            steps[steps.length - 1].note = detail;
           }
         }
         if (resultsPageSeen(page.url(), afterSnap.bodyText)) sawResults = true;

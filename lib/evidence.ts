@@ -332,7 +332,8 @@ function cardHasRating(card: string): boolean {
 }
 
 /** Prefer an English result with a real cover over a foreign edition, a missing cover, or a 0.0 rating. */
-export function resultPreference(query: string, clicked: string, cards: readonly string[]): string | null {
+export function resultPreference(query: string, clicked: string, cards: readonly string[], timesRejected = 0): string | null {
+  if (timesRejected >= 1) return null;
   const wanted = query.trim().toLowerCase();
   if (wanted.length < 3) return null;
   const others = cards.filter((card) => card.toLowerCase().includes(wanted) && !sameCard(card, clicked) && !cardLooksForeign(card));
@@ -443,11 +444,26 @@ function isResultCard(name: string, query: string): boolean {
   return Boolean(query) && trimmed.toLowerCase().includes(query.toLowerCase()) && (isOtherLanguage(trimmed) || /no image available/i.test(trimmed));
 }
 
+/** Title and alt text a person can read. The /book/ path and {{payload}} marks are not on the screenshot. */
+function visibleCardText(card: string): string {
+  return card
+    .replace(/\{\{[^}]*\}\}/g, "")
+    .replace(/\s*\[\[[\s\S]*$/, "")
+    .replace(/\/book\/\S+/gi, "")
+    .replace(/https?:\/\/\S+/gi, "");
+}
+
 function languagesIn(text: string): string[] {
-  const expanded = withLanguageTokens(text.replace(/\{\{[^}]*\}\}/g, ""));
-  const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(expanded));
-  const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(expanded)).map(([, lang]) => lang);
+  const visible = visibleCardText(text);
+  const named = LANGUAGE_NAMES.filter((lang) => new RegExp(`(?<![-/])\\b${lang}\\b`, "i").test(visible));
+  const scripts = SCRIPT_LANGUAGES.filter(([pattern]) => pattern.test(visible)).map(([, lang]) => lang);
   return [...new Set([...named, ...scripts])];
+}
+
+function pathSuggestsOtherLanguage(card: string): boolean {
+  const path = `${card.match(/\[\[[\s\S]*$/)?.[0] || ""} ${card.match(/\/book\/\S+/)?.[0] || ""}`.toLowerCase();
+  const segments = path.split(/[^a-z]+/).filter(Boolean);
+  return LANGUAGE_NAMES.some((lang) => segments.some((segment) => segment === lang.toLowerCase() || segment === `${lang.toLowerCase()}${lang.toLowerCase()}`));
 }
 
 /** Problems on result cards only. A language filter or nav link is not a card. */
@@ -520,21 +536,51 @@ export function alignStepNote(note: string, edition: string | null, query: strin
   return left ? `${base}, then went back to the results.` : `${base}.`;
 }
 
+/** Binding and edition line from the product page, when the page actually shows them. */
+export function openedEditionNote(title: string, pageText: string): string | null {
+  const name = title.split(":")[0]?.trim() || "";
+  if (name.length < 3) return null;
+  const bits: string[] = [];
+  if (/international edition/i.test(pageText)) bits.push("International Edition");
+  const binding = pageText.match(/\b(hardback|hardcover|paperback)\b/i);
+  if (binding) {
+    const word = binding[1].toLowerCase();
+    bits.push(word === "hardcover" ? "Hardcover" : word[0].toUpperCase() + word.slice(1));
+  }
+  if (!bits.length) return null;
+  return `Opened “${name}” (${bits.join(", ")}).`;
+}
+
+/** A quoted card in persona evidence keeps the book title and drops a glued price. */
+export function cleanPersonaEvidence(text: string): string {
+  return text.replace(/['"]([^'"]{8,120})['"]/g, (full, inner: string) => {
+    if (!/\d+\s*%|₹|\brs\.?\s?\d|\$\d/i.test(inner)) return full;
+    const title = bookTitleFromCard(inner);
+    return title ? `'${title}'` : full;
+  });
+}
+
 export function resultPageIssues(query: string, cards: readonly string[], pageText = "", url = ""): ResultIssue[] {
   const issues: ResultIssue[] = [];
   const name = query.trim() || "the search";
   const priced = cards.filter((card) => isResultCard(card, query));
-  if (/no image available/i.test(pageText) || priced.some((card) => /no image available/i.test(card))) {
+  const home = isHomepage(url);
+  const missingCards = priced.filter((card) => /no image available/i.test(card));
+  if (/no image available/i.test(pageText) || missingCards.length) {
+    const missingNames = [...new Set(missingCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 8);
     issues.push({
-      title: "A result has no product image",
-      observation: `A result card for “${name}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`,
+      title: home ? "Homepage cards have no cover" : "A result has no product image",
+      observation: home && missingNames.length
+        ? `${joinAnd(missingNames)} on the homepage show “No Image Available”.`
+        : home
+          ? "A book card on the homepage shows “No Image Available”."
+          : `A result card for “${name}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`,
       severity: 2,
     });
   }
   const zeroCards = priced.filter((card) => /(?:^|[^₹$€£\d])0\.0\s*[₹$€£]/.test(card));
   if (zeroCards.length) {
     const names = [...new Set(zeroCards.map(bookTitleFromCard).filter((title): title is string => Boolean(title)))].slice(0, 8);
-    const home = isHomepage(url);
     const subject = names.length ? joinAnd(names) : home ? "A book card" : `A result card for “${name}”`;
     const verb = names.length > 1 ? "show" : "shows";
     const many = names.length > 1 || zeroCards.length > 1;
@@ -554,11 +600,13 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   }
   if (/[A-Za-z]{3}/.test(query) && !isOtherLanguage(query)) {
     const langs = [...new Set(priced.flatMap((card) => languagesIn(card)))];
-    if (langs.length) {
-      const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0);
+    const coversOnly = langs.length === 0 && priced.some(pathSuggestsOtherLanguage);
+    if (langs.length || coversOnly) {
+      const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0 && !pathSuggestsOtherLanguage(card));
+      const named = langs.length ? ` Page text shows ${langs.join(", ")}.` : "";
       issues.push({
         title: "Results include other-language editions",
-        observation: `Result cards for “${name}” include other-language editions. Page text shows ${langs.join(", ")}. Cover pictures can show other scripts that are not named here.`,
+        observation: `Result cards for “${name}” include other-language editions.${named} Cover pictures can show other scripts that are not named here.`,
         severity: matching.length === 0 ? 3 : 2,
       });
     }

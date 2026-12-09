@@ -13,11 +13,13 @@ import {
   COVER_BYTE_CAP,
   bookTitleFromCard,
   cardNeedsLanguage,
+  cleanPersonaEvidence,
   coverProbePlan,
   issueRecommendation,
   isSectionHeading,
   MISSING_COVER_RECOMMENDATION,
   normalizeModelFinding,
+  openedEditionNote,
   redundantSearchStep,
   resultPreference,
   sameResultsStep,
@@ -581,7 +583,8 @@ test("the Hindi Atomic Habits edition is caught from the title line and from a c
   ]);
   const language = named.find((issue) => issue.title.includes("other-language"));
   assert.ok(language);
-  for (const lang of ["Tamil", "Telugu", "Malayalam"]) assert.match(language.observation, new RegExp(lang));
+  assert.match(language.observation, /Malayalam/);
+  assert.doesNotMatch(language.observation, /Tamil|Telugu/);
   assert.match(language.observation, /Cover pictures can show other scripts/);
   assert.equal(withLanguageTokens("atomic-habits-telugutelugu-james-clear").includes("Telugu"), true);
 });
@@ -822,10 +825,10 @@ test("result languages include the title, the link, and the ISBN payload", () =>
     `Atomic Habits 4.5 ₹280 [[/book/atomic-habits/9789355437001 ${languageNearIsbn(source, "9789355437001")}]]`,
   ];
   const issue = resultPageIssues("Atomic Habits", cards, "", "https://www.bookswagon.com/search-books/atomic-habits").find((item) => /other-language/.test(item.title));
-  for (const lang of ["Hindi", "Gujarati", "Tamil", "Malayalam", "Telugu", "Punjabi"]) {
-    assert.match(issue?.observation || "", new RegExp(lang));
-  }
-  assert.equal(cardNeedsLanguage(cards[4]), null);
+  assert.match(issue?.observation || "", /Malayalam/);
+  assert.match(issue?.observation || "", /Punjabi/);
+  assert.doesNotMatch(issue?.observation || "", /Tamil|Telugu|Hindi|Gujarati/);
+  assert.equal(cardNeedsLanguage(cards[4]), "9789390085255");
   assert.equal(foreignEdition("Add To Cart", "Atomic Habits", { title: "Atomic Habits: Chote Badlav, Asadharan Parinaam", embeddedLanguage: languageNearIsbn(source, "9789390085255") || "" }), "Hindi");
 });
 
@@ -887,8 +890,55 @@ test("step notes describe what happened, and a search submit on an open results 
   const hindi = "Atomic Habits James Clear 4.8 ₹339 [[/book/atomic-habits-james-clear/9789390085255]] {{Hindi}}";
   const bare = "Atomic Habits Clear, James 0.0 ₹922 No Image Available [[/book/atomic-habits-na/9781847943910]]";
   assert.match(resultPreference("Atomic Habits", hindi, [english, hindi, bare]) || "", /Atomic Habits.*edition that matches/);
+  assert.equal(resultPreference("Atomic Habits", hindi, [english, hindi, bare], 1), null);
   assert.match(resultPreference("Atomic Habits", bare, [english, bare]) || "", /no cover/);
   assert.equal(alignStepNote("Opened it.", "Hindi", "Atomic Habits", true), "Opened the Hindi edition of “Atomic Habits”, then went back to the results.");
+});
+
+test("the Atomic Habits results page does not name Punjabi from a hidden link", () => {
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const cards = [
+    "Atomic Habits (EXP) James Clear 0.0 ₹1490 [[/book/atomic-habits-exp-james-clear/9780593189641 Cover of Atomic Habits (EXP)]]",
+    "Atomic Habits James Clear 4.9 ₹1908 [[/book/atomic-habits-james-clear/9780735211292 Cover of Atomic Habits]]",
+    "Atomic Habits James Clear 4.8 ₹339 [[/book/atomic-habits-james-clear/9789390085255 Cover of Atomic Habits]]",
+    "Atomic Habits Clear, James 0.0 ₹922 No Image Available [[/book/atomic-habits-na/9781847943910 Cover of Atomic Habits]]",
+    "Atomic Habits James Clear 4.7 ₹2153 [[/book/atomic-habits-tamil-james-clear/9789388241908 Cover of Atomic Habits]]",
+    "The Atomic Habits Workbook James Clear 4.6 ₹450 [[/book/atomic-habits-workbook-james-clear/9781529981230 Cover of The Atomic Habits Workbook]]",
+    "Atomic Habits [[/book/atomic-habits-malayalam-james-clear/9789391242664 Cover of Atomic Habits]]",
+    "Atomic Habits [[/book/atomic-habits-telugutelugu-james-clear/9789390085545 Cover of Atomic Habits]]",
+    "Atomic Habits [[/book/atomic-habits-punjabi-james-clear/9789355436511 Cover of Atomic Habits]]",
+  ];
+  const issue = resultPageIssues("Atomic Habits", cards, "", url).find((item) => /other-language/.test(item.title));
+  assert.ok(issue);
+  assert.doesNotMatch(issue?.observation || "", /Punjabi|Tamil|Malayalam|Telugu/);
+  assert.match(issue?.observation || "", /Cover pictures can show other scripts that are not named here/);
+  const script = resultPageIssues("Atomic Habits", ["Atomic Habits அட்டோமிக் 4.8 ₹339"], "", url);
+  assert.match(script.find((item) => /other-language/.test(item.title))?.observation || "", /Tamil/);
+});
+
+test("homepage placeholder covers name the books", () => {
+  const home = "https://www.bookswagon.com/";
+  const cards = [
+    "Goodbye, Eri Tatsuki Fujimoto 5.0 ₹859 No Image Available",
+    "Malgudi Days R. K. Narayan 4.8 ₹204 No Image Available",
+    "The Count of Monte Cristo Robin Buss 4.7 ₹573",
+  ];
+  const issue = resultPageIssues("", cards, "", home).find((item) => /no cover|No Image/i.test(`${item.title} ${item.observation}`));
+  assert.equal(issue?.title, "Homepage cards have no cover");
+  assert.match(issue?.observation || "", /Goodbye/);
+  assert.match(issue?.observation || "", /Malgudi Days/);
+  assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
+});
+
+test("persona evidence keeps the book title and drops a glued price", () => {
+  assert.equal(
+    cleanPersonaEvidence("Discount badges like '35% OFF Atomic Habits James Clear ₹649'"),
+    "Discount badges like 'Atomic Habits'",
+  );
+  assert.equal(
+    openedEditionNote("Atomic Habits", "Atomic Habits Hardback International Edition Ships within 10-12 days ₹1908"),
+    "Opened “Atomic Habits” (International Edition, Hardback).",
+  );
 });
 
 test("a 0.0 that is not on a visible card is not a finding", () => {
@@ -898,8 +948,11 @@ test("a 0.0 that is not on a visible card is not a finding", () => {
   assert.equal(issues.some((issue) => /0\.0/.test(issue.observation)), false);
   const shown = resultPageIssues("The Psychology of Money", ["The Psychology of Money 0.0 ₹215"], "", url);
   assert.ok(shown.some((issue) => /shows 0\.0/.test(issue.observation)));
-  const bengali = resultPageIssues("The Psychology of Money", ["The Psychology of Money 4.1 ₹215 [[/book/the-psychology-of-money-bengali/9780000000000]]"], "", url);
-  assert.match(bengali.find((issue) => /other-language/.test(issue.title))?.observation || "", /Bengali/);
+  const bengaliPath = resultPageIssues("The Psychology of Money", ["The Psychology of Money 4.1 ₹215 [[/book/the-psychology-of-money-bengali/9780000000000]]"], "", url);
+  assert.doesNotMatch(bengaliPath.find((issue) => /other-language/.test(issue.title))?.observation || "", /Bengali/);
+  assert.match(bengaliPath.find((issue) => /other-language/.test(issue.title))?.observation || "", /Cover pictures can show other scripts/);
+  const bengaliTitle = resultPageIssues("The Psychology of Money", ["The Psychology of Money (Bengali) 4.1 ₹215"], "", url);
+  assert.match(bengaliTitle.find((issue) => /other-language/.test(issue.title))?.observation || "", /Bengali/);
 });
 
 test("the journey submits a typed search after empty plans, and unread bodies stay capped", () => {

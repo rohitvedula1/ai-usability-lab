@@ -423,7 +423,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .slice(0, 80);
     const coverImages = imageNodes
       .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .slice(0, 16);
+      .slice(0, 24);
     const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 8 && rect.height > 8;
     const visibleCards: string[] = [];
     let visiblePlaceholder = false;
@@ -453,7 +453,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       const ratingBox = ratingEl?.getBoundingClientRect();
       const rating = ratingBox && fullyIn(ratingBox) ? ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || "").match(/\d\.\d/) || [])[0] || "" : "";
       const path = link.pathname;
-      const card = clean(`${headingText || text} ${rating} ${price} [[${path} ${heading?.getAttribute("title") || ""} ${image?.getAttribute("alt") || ""}]]`);
+      const missingWords = /no image available/i.test(`${text} ${image?.getAttribute("alt") || ""}`) ? "No Image Available" : "";
+      const card = clean(`${headingText || text} ${rating} ${price} ${missingWords} [[${path} ${heading?.getAttribute("title") || ""} ${image?.getAttribute("alt") || ""}]]`);
       if (visibleCards.includes(card)) continue;
       visibleCards.push(card);
       if (visibleCards.length >= 24) break;
@@ -520,7 +521,7 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
   const main: string[] = [];
   const related: string[] = [];
   const srcs: string[] = [];
-  const queue = covers.slice(0, 8);
+  const queue = covers;
   for (let index = 0; index < queue.length; index += 4) {
     await Promise.all(
       queue.slice(index, index + 4).map(async (cover) => {
