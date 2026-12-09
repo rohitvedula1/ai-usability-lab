@@ -38,6 +38,30 @@ test("a skeleton screen is not captured as the result once listings render", asy
   }
 });
 
+test("a product url with no add-to-cart control stays unsettled", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><body>
+          <div style="width:480px;height:640px;background:#d0d0d0"></div>
+          <div style="width:280px;height:28px;background:#e4e4e4;margin-top:12px"></div>
+        </body>`,
+      }),
+    );
+    await page.goto("https://www.bookswagon.com/book/atomic-habits/9781847941831");
+    const state = await settlePage(page, 900);
+    assert.equal(state.stillLoading, true);
+    const text = await page.locator("body").innerText();
+    assert.equal(/add to cart/i.test(text), false);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("placeholders that never clear stay marked as still loading", async () => {
   const browser = await chromium.launch({ headless: true });
   try {

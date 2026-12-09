@@ -21,7 +21,12 @@ import {
   PLACEHOLDERS_REMAINED,
   type IssueStep,
   resultClickRejection,
+  abandonsToHome,
   foreignEdition,
+  productFailureNote,
+  productLoadError,
+  productShotDecision,
+  visiblePageText,
   resultCount,
   resultPageIssues,
   taskKind,
@@ -143,9 +148,28 @@ export async function runUseCaseJourney(opts: {
   };
 
   let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
+  let loadFailure = "";
+  let productStuck = false;
+  const pageText = (snap: { title: string; bodyText: string; productDetails: string } | null) =>
+    snap ? `${snap.title}\n${snap.bodyText}\n${snap.productDetails}` : "";
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
+    loadFailure = "";
+    productStuck = false;
     lastSettle = await settlePage(page).catch(() => lastSettle);
+    let probe = await snapshotPage(page).catch(() => null);
+    let decision = productShotDecision({ url: page.url(), text: pageText(probe), stillLoading: lastSettle.stillLoading, reloaded: false });
+    if (decision === "reload") {
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
+      lastSettle = await settlePage(page).catch(() => lastSettle);
+      probe = await snapshotPage(page).catch(() => probe);
+      decision = productShotDecision({ url: page.url(), text: pageText(probe), stillLoading: lastSettle.stillLoading, reloaded: true });
+    }
+    if (decision === "skip-skeleton") {
+      productStuck = true;
+      return null;
+    }
+    if (decision === "capture-error") loadFailure = productLoadError(pageText(probe)) || "We could not load this book";
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -196,6 +220,7 @@ export async function runUseCaseJourney(opts: {
     const deadLabels = new Set<string>();
     let holdSearch = false;
     let returnedForEdition = false;
+    let productFailure = "";
     let searchedFor = "";
     let seenCount: { n: string; noun: string } | null = null;
     const languageRejects = new Map<string, number>();
@@ -332,15 +357,22 @@ export async function runUseCaseJourney(opts: {
         const labelKey = (element?.name || "").trim().toLowerCase();
         rememberLinks(snap.elements);
         let offPage: string | null = null;
+        const cartTask = taskKind(taskEvidence(opts.useCase)) === "cart";
+        const searchBox = element && (element.tag === "input" || element.tag === "textarea" || element.role === "searchbox" || element.type === "search");
+        if (action.type === "click" && !searchedFor && cartTask && element && !searchBox) {
+          offPage = `Start by typing the book into the search box. Do not open a homepage item first.`;
+        }
+        const homeDest = action.type === "navigate" ? action.url || "" : element?.href || (/^(home|homepage)$/i.test(element?.name || "") ? opts.startUrl : "");
         if (
-          action.type === "click" &&
-          !searchedFor &&
-          taskKind(taskEvidence(opts.useCase)) === "cart" &&
-          element &&
-          !isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText }) &&
-          !/search/i.test(element.name)
+          abandonsToHome({
+            cartTask,
+            searched: Boolean(searchedFor),
+            cartDone: cartPageReady(snap.bodyText, snap.url) || cartAdvanced(startSnap.bodyText, snap.bodyText),
+            destination: homeDest,
+            startUrl: opts.startUrl,
+          })
         ) {
-          offPage = `Start by typing “${opts.useCase.title.replace(/^find and add /i, "").replace(/ to the cart$/i, "")}” into the search box. Do not open a homepage item first.`;
+          offPage = "Do not go back to the homepage. Return to the results and open another edition.";
         }
         if (action.type === "navigate" && action.url) {
           if (isUnlistedNavigation(action.url, [...seenUrls])) {
@@ -349,7 +381,7 @@ export async function runUseCaseJourney(opts: {
         }
         let language: string | null = null;
         if (action.type === "click" && /add to cart/i.test(element?.name || "")) {
-          const edition = foreignEdition(snap.bodyText, searchedFor);
+          const edition = foreignEdition(snap.bodyText, searchedFor, { title: snap.productTitle, alts: snap.imageAlts, details: snap.productDetails });
           if (edition) {
             offPage = `This product is the ${edition} edition. Go back and open a different result for “${searchedFor}”.`;
           }
@@ -452,7 +484,31 @@ export async function runUseCaseJourney(opts: {
           opts.useCase.task_hints = updated.task_hints || opts.useCase.task_hints;
         }
         rememberLinks(afterSnap.elements);
-        const edition = foreignEdition(afterSnap.bodyText, searchedFor);
+        noteResults(visiblePageText(afterSnap.bodyText, afterSnap.imageAlts), afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
+        if ((loadFailure && steps[steps.length - 1]?.screenshotId) || productStuck) {
+          if (loadFailure && steps[steps.length - 1]?.screenshotId) {
+            steps[steps.length - 1].resultIssues = [
+              ...(steps[steps.length - 1].resultIssues || []),
+              {
+                title: "The product page did not load",
+                observation: `The product page said “${loadFailure}”.`,
+                severity: 4,
+              },
+            ];
+          }
+          productFailure = productFailureNote(searchedFor, loadFailure || null);
+          stuck = `${productFailure} Go back to the results and open another edition.`;
+          await page.goBack({ timeout: 8_000 }).catch(() => {});
+          loadFailure = "";
+          productStuck = false;
+          replan = true;
+          break;
+        }
+        const edition = foreignEdition(afterSnap.bodyText, searchedFor, {
+          title: afterSnap.productTitle,
+          alts: afterSnap.imageAlts,
+          details: afterSnap.productDetails,
+        });
         if (edition && !returnedForEdition && /\/(book|product|p)\b/i.test(page.url())) {
           returnedForEdition = true;
           stuck = `This product is the ${edition} edition of “${searchedFor}”. Go back to the results and open a different result.`;
@@ -460,7 +516,6 @@ export async function runUseCaseJourney(opts: {
           replan = true;
           break;
         }
-        noteResults(afterSnap.bodyText, afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
         if (performed.suggestion) {
           const sugLabel =
           performed.suggestion.picked
@@ -479,7 +534,8 @@ export async function runUseCaseJourney(opts: {
             agentIssue: !performed.suggestion.picked,
           });
           notePlaceholders();
-          noteResults(page.url() ? (await snapshotPage(page).catch(() => afterSnap)).bodyText : afterSnap.bodyText, afterSnap.elements.map((item) => item.name), lastSettle.imagesReady);
+          const settled = await snapshotPage(page).catch(() => afterSnap);
+          noteResults(visiblePageText(settled.bodyText, settled.imageAlts || afterSnap.imageAlts), settled.elements.map((item) => item.name), lastSettle.imagesReady);
           if (performed.suggestion.picked) {
             const picked = performed.suggestion.picked;
             searchedFor = searchedFor && picked.toLowerCase().startsWith(searchedFor.toLowerCase()) ? searchedFor : picked;
@@ -554,6 +610,7 @@ export async function runUseCaseJourney(opts: {
       finishNote(endSnap.bodyText, endSnap.title, page.url(), evidenced, lastSettle.stillLoading);
       evidenced = status === "completed";
     }
+    if (status !== "completed" && productFailure) notes = productFailure;
     if (!notes) {
       notes = actionsDone >= opts.maxSteps
         ? "Stopped at the step cap before the task was clearly finished. Counted as partial, not as a failure."

@@ -7,7 +7,13 @@ import {
   cartAdvanced,
   cartPageReady,
   completionSupported,
+  abandonsToHome,
   foreignEdition,
+  productFailureNote,
+  productLoadError,
+  productPagePending,
+  productShotDecision,
+  visiblePageText,
   isAgentLimitation,
   isUnlistedNavigation,
   isAgentProblem,
@@ -395,10 +401,16 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   assert.equal(midnight.status, "completed");
   assert.equal(midnight.notes, "Added The Midnight Library to the cart. The cart shows 1 item.");
   assert.equal(/not in the cart yet|listings, prices/.test(midnight.notes), false);
+  assert.equal(foreignEdition("Atomic Habits: Chote Badlav, Asadharan Parinaam Add To Cart Rs 339 James Clear Penguin", "Atomic Habits"), null);
   assert.equal(
-    foreignEdition("Atomic Habits: Chote Badlav, Asadharan Parinaam Add To Cart Rs 339", "Atomic Habits"),
-    "another language",
+    foreignEdition("Add to cart", "Atomic Habits", {
+      details: "Product Details\nLanguage: Hindi\nPublisher: Penguin",
+    }),
+    "Hindi",
   );
+  assert.equal(foreignEdition("Atomic Habits by James Clear", "Atomic Habits", { title: "Atomic Habits", alts: ["अटॉमिक हैबिट्स"] }), "Hindi");
+  assert.equal(productLoadError("We could not load this book. Please try again."), "We could not load this book");
+  assert.equal(isAgentLimitation("The journey was stopped before adding the item to the cart due to navigation back to the homepage."), true);
   assert.equal(foreignEdition("Language English Hindi Tamil Telugu Select a language", "Atomic Habits"), null);
   const loading = { url: "https://www.bookswagon.com/search-books/the-midnight-library", screenshotId: "S5", imagesReady: false, resultIssues: [] as { title: string; observation: string; severity: number }[] };
   const settled = { url: loading.url, screenshotId: "S6", imagesReady: true, resultIssues: [] as { title: string; observation: string; severity: number }[] };
@@ -419,6 +431,78 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   const stock = ["Out of Stock The Count of Monte Cristo ₹573", "Out of Stock The Count of Monte Cristo ₹482", "Out of Stock The Count of Monte Cristo ₹300", "Out of Stock The Count of Monte Cristo ₹210"];
   assert.ok(resultPageIssues("The Count of Monte Cristo", stock).some((issue) => issue.title.includes("out of stock")));
   assert.ok(resultPageIssues("The Count of Monte Cristo", ["No Image Available The Count of Monte Cristo hardcover Add to Cart ₹699"]).some((issue) => /No Image Available/.test(issue.observation)));
+});
+
+test("settled Bookswagon cards report a cover placeholder that exists only as an image alt", () => {
+  const body = "193 titles found Atomic Habits 32% OFFAtomic HabitsJames Clear4.8₹339₹499 26% OFFAtomic HabitsJames Clear4.9₹1908₹2579 മലയാളം 0.0₹199";
+  const cards = [
+    "32% OFFAtomic HabitsJames Clear4.8₹339₹499",
+    "26% OFFAtomic HabitsJames Clear4.9₹1908₹2579",
+    "Atomic Habits (EXP) James Clear 4.7₹450₹600",
+    "Atomic Habits Malayalam edition 0.0₹199",
+  ];
+  const alts = ["Atomic Habits James Clear", "No Image Available", "Atomic Habits"];
+  assert.equal(/no image available/i.test(body), false);
+  assert.equal(cards.some((card) => /no image available/i.test(card)), false);
+  const seen = visiblePageText(body, alts);
+  const issues = resultPageIssues("Atomic Habits", cards, seen);
+  assert.ok(issues.some((issue) => /No Image Available/.test(issue.observation)));
+  assert.ok(issues.some((issue) => issue.observation.includes("shows 0.0")));
+  const language = issues.find((issue) => issue.title.includes("other-language"));
+  assert.ok(language);
+  assert.match(language.observation, /Page text shows Malayalam/);
+  assert.equal(/Detected:/.test(language.observation), false);
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const loading = { url, screenshotId: "S5", imagesReady: false, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  const settled = { url, screenshotId: "S6", imagesReady: true, resultIssues: [] as { title: string; observation: string; severity: number }[] };
+  placeIssues([loading, settled], 0, issues);
+  placeIssues([loading, settled], 1, issues);
+  assert.equal(loading.resultIssues.some((issue) => /image/i.test(issue.title)), false);
+  assert.ok(settled.resultIssues.some((issue) => /No Image Available/.test(issue.observation)));
+});
+
+test("a product page reloads once, and a failed load is a site finding rather than a homepage exit", () => {
+  const book = "https://www.bookswagon.com/book/atomic-habits/9781847941831";
+  const home = "https://www.bookswagon.com/";
+  assert.equal(productPagePending(book, "grey"), true);
+  assert.equal(productPagePending(book, "Atomic Habits Add to Cart ₹1908"), false);
+  assert.equal(productPagePending(book, "We could not load this book"), false);
+  assert.equal(productPagePending("https://www.bookswagon.com/search-books/atomic-habits", "grey"), false);
+  assert.equal(productShotDecision({ url: book, text: "grey skeleton", stillLoading: false, reloaded: false }), "reload");
+  assert.equal(productShotDecision({ url: book, text: "grey skeleton", stillLoading: true, reloaded: true }), "skip-skeleton");
+  assert.equal(productShotDecision({ url: book, text: "We could not load this book", stillLoading: false, reloaded: false }), "reload");
+  assert.equal(productShotDecision({ url: book, text: "We could not load this book", stillLoading: false, reloaded: true }), "capture-error");
+  assert.equal(productShotDecision({ url: book, text: "Atomic Habits James Clear Add to Cart ₹1908", stillLoading: false, reloaded: false }), "capture");
+  assert.equal(
+    productFailureNote("Atomic Habits", "We could not load this book"),
+    "The product page for “Atomic Habits” did not load (“We could not load this book”), and the item was not added to the cart.",
+  );
+  assert.equal(abandonsToHome({ cartTask: true, searched: true, cartDone: false, destination: home, startUrl: home }), true);
+  assert.equal(abandonsToHome({ cartTask: true, searched: true, cartDone: false, destination: book, startUrl: home }), false);
+  assert.equal(abandonsToHome({ cartTask: true, searched: true, cartDone: true, destination: home, startUrl: home }), false);
+  assert.equal(abandonsToHome({ cartTask: true, searched: false, cartDone: false, destination: home, startUrl: home }), false);
+  const prefix = `${"intro ".repeat(400)} Language: Tamil`;
+  assert.equal(
+    foreignEdition(prefix, "Atomic Habits", {
+      title: "Atomic Habits: Chote Badlav, Asadharan Parinaam",
+      details: "Product Details\nLanguage: Hindi\nAuthor: James Clear",
+    }),
+    "Hindi",
+  );
+  assert.equal(
+    foreignEdition("Atomic Habits James Clear Penguin Random House Add to Cart", "Atomic Habits", {
+      title: "Atomic Habits",
+      details: "Product Details Language: English Publisher: Penguin",
+    }),
+    null,
+  );
+  assert.equal(
+    foreignEdition("Add to Cart ₹339", "Atomic Habits", {
+      title: "Atomic Habits",
+      details: "Language English Hindi Tamil Telugu Malayalam",
+    }),
+    null,
+  );
 });
 
 test("a loading-dropdown screenshot cannot support a finding that the list never opened", () => {

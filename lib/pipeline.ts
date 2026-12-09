@@ -439,12 +439,16 @@ function measuredFindings(
           evidence_type: "observed",
           observation: issue.observation,
           heuristic: NNG_HEURISTICS[issue.title.includes("language") ? 1 : 5],
-          why_it_matters: `${personaName} can see this on the results page while trying to ${useCase.title || "complete the task"}.`,
-          recommendation: issue.title.includes("image")
-            ? "Show a real cover or photo for every result, and a clear fallback when the file is missing."
-            : issue.title.includes("0.0")
-              ? "Hide a rating until the item has reviews, instead of showing 0.0."
-              : "Group or label other-language editions so the edition that matches the query is the obvious one.",
+          why_it_matters: issue.title.includes("did not load")
+            ? `${personaName} could not use this product page while trying to ${useCase.title || "complete the task"}.`
+            : `${personaName} can see this on the results page while trying to ${useCase.title || "complete the task"}.`,
+          recommendation: issue.title.includes("did not load")
+            ? "Load the book details, and offer another edition when this one fails."
+            : issue.title.includes("image")
+              ? "Show a real cover or photo for every result, and a clear fallback when the file is missing."
+              : issue.title.includes("0.0")
+                ? "Hide a rating until the item has reviews, instead of showing 0.0."
+                : "Group or label other-language editions so the edition that matches the query is the obvious one.",
           severity: issue.severity,
           confidence: "high",
         });

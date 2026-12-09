@@ -71,6 +71,14 @@ Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where 
 - Runs are written to `.data/runs/<id>/run.json` plus screenshots. A restart reloads finished reports. A run that was still going is marked failed.
 - `npm run dev`, `npm run audit -- <url>`, Dockerfile, `render.yaml`.
 
+## Follow-up fixes (Bookswagon product page, run 22e83137a0084245)
+
+- A product URL waits until Add to Cart, Buy Now, or a load error is on the page. A grey shell is reloaded once. The error text is screenshotted and recorded as a severity-4 finding before the journey goes back to the results. A skeleton that never resolves is not saved as the step image.
+- After that failure the journey returns to the results and is told to open another edition. A click or navigation back to the homepage is rejected while the cart task is unfinished.
+- The status note names the failed product page. Agent sentences about the journey stopping or navigating home are dropped from limitations.
+- “No Image Available” is read from image alt, aria-label, and title, because `innerText` never includes them. The language finding says which languages the page text shows and does not claim that list is every cover.
+- A foreign edition is decided from the product title, the Product Details block, and cover alt text. A Latin subtitle or an author name is not enough, and a language menu that lists several languages is ignored.
+
 ## Tests run
 
 - `npm test`: 20/20 pass (SSRF, interaction boundary, persona/use-case caps, score rubric `ux-score-v0.2`).

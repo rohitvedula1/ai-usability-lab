@@ -303,6 +303,12 @@ export interface PageSnap {
   headings: string[];
   bodyText: string;
   elements: ElementSnap[];
+  /** Alt text and aria-labels from images. innerText does not include these. */
+  imageAlts: string[];
+  /** The h1, used as the product title line. */
+  productTitle: string;
+  /** The Product Details block, which can sit below the first screen. */
+  productDetails: string;
 }
 
 export async function snapshotPage(page: Page): Promise<PageSnap> {
@@ -371,11 +377,25 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .map((heading) => clean(heading.textContent))
       .filter((text) => text.length > 1)
       .slice(0, 25);
+    const imageAlts = Array.from(document.querySelectorAll("img"))
+      .map((img) => clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")))
+      .filter((alt) => alt.length > 2)
+      .slice(0, 40);
+    const productTitle = clean(document.querySelector("h1")?.textContent || "");
+    let productDetails = "";
+    for (const heading of Array.from(document.querySelectorAll("h2, h3, h4, strong"))) {
+      if (!/^(product|book) details$/i.test(clean(heading.textContent))) continue;
+      productDetails = clean(heading.parentElement?.innerText || "").slice(0, 1500);
+      break;
+    }
     return {
       title: document.title,
       headings,
       bodyText: clean(document.body?.innerText || "").slice(0, 5000),
       elements,
+      imageAlts,
+      productTitle,
+      productDetails,
     };
   });
   return { url: page.url(), ...data };

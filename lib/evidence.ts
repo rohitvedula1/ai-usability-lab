@@ -35,7 +35,9 @@ export function isAgentProblem(message: string | null | undefined): boolean {
 
 /** A limitation about the test agent. A note that the site repeats a pattern is kept. */
 export function isAgentLimitation(text: string): boolean {
-  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click)\b/i.test(text);
+  return /\b(test agent|the agent|our agent|agent repetition|agent encountered|agent limitation|harness|automation|trying to filter|could not click|failed to click|journey was stopped|stopped before adding|navigat\w+ back to the homepage)\b/i.test(
+    text,
+  );
 }
 
 export function isAgentSideFinding(parts: { title: string; observation: string; why_it_matters?: string }): boolean {
@@ -375,7 +377,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
       const matching = priced.filter((card) => card.toLowerCase().includes(query.toLowerCase()) && languagesIn(card).length === 0);
       issues.push({
         title: "Results include other-language editions",
-        observation: `Result cards for “${name}” include other-language editions. Detected: ${langs.join(", ")}.`,
+        observation: `Result cards for “${name}” include other-language editions. Page text shows ${langs.join(", ")}; cover pictures can show more.`,
         severity: matching.length === 0 ? 3 : 2,
       });
     }
@@ -383,31 +385,74 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
   return issues;
 }
 
-const COMMON_TITLE = new Set(
-  "about after again also and are back best book books break build change changes clear edition english every first from good great guide habit habits hardcover into life little more paperback power proven remarkable result results small story that the this tiny with your world easy way matt haig james clear".split(
-    " ",
-  ),
-);
+export function productLoadError(text: string): string | null {
+  const match = text.match(/we could not load this (?:book|page|product)[^.\n]*/i);
+  return match ? match[0].replace(/\s+/g, " ").trim() : null;
+}
 
-/** A colon subtitle that is not English, such as "Chote Badlav, Asadharan Parinaam". */
-export function foreignSubtitle(text: string, query: string): boolean {
-  const at = text.toLowerCase().indexOf(query.toLowerCase());
-  const rest = at >= 0 ? text.slice(at + query.length) : "";
-  const words = rest.split(/[^A-Za-z]+/).filter((word) => word.length >= 4 && !COMMON_TITLE.has(word.toLowerCase()));
-  return words.length >= 2;
+/** innerText plus image alt and aria-label text. Placeholders often live only on the image. */
+export function visiblePageText(body: string, alts: readonly string[] = []): string {
+  const extra = alts.map((alt) => alt.trim()).filter((alt) => alt.length > 2);
+  return extra.length ? `${body}\n${extra.join("\n")}` : body;
+}
+
+export function isProductUrl(url: string): boolean {
+  const path = url.split("?")[0] || "";
+  return /\/book\b|\/product\b/i.test(path);
 }
 
 /**
- * A product page in another language. A language menu that lists several
- * languages is not a product-details value, so it does not send the journey back.
+ * A product URL that has not drawn an add-to-cart control or a load error.
+ * A price in the site header is not enough; a grey product shell has neither button nor error.
  */
-export function foreignEdition(text: string, query: string): string | null {
+export function productPagePending(url: string, text: string): boolean {
+  if (!isProductUrl(url)) return false;
+  if (productLoadError(text)) return false;
+  return !/add to cart|buy now|go to cart/i.test(text);
+}
+
+export type ProductShot = "capture" | "reload" | "capture-error" | "skip-skeleton";
+
+/** What to do with a product page before taking the step screenshot. One reload, then stop. */
+export function productShotDecision(input: { url: string; text: string; stillLoading: boolean; reloaded: boolean }): ProductShot {
+  if (!isProductUrl(input.url)) return "capture";
+  const error = productLoadError(input.text);
+  const pending = input.stillLoading || productPagePending(input.url, input.text);
+  if ((error || pending) && !input.reloaded) return "reload";
+  if (error) return "capture-error";
+  if (pending) return "skip-skeleton";
+  return "capture";
+}
+
+export function productFailureNote(query: string, error: string | null): string {
+  const which = query.trim() ? ` for “${query.trim()}”` : "";
+  const why = error ? ` (“${error}”)` : "";
+  return `The product page${which} did not load${why}, and the item was not added to the cart.`;
+}
+
+/** A cart task leaving for the homepage before the cart shows the item. */
+export function abandonsToHome(input: { cartTask: boolean; searched: boolean; cartDone: boolean; destination: string; startUrl: string }): boolean {
+  if (!input.cartTask || !input.searched || input.cartDone) return false;
+  if (!input.destination.trim() || !input.startUrl.trim()) return false;
+  return normalizeAuditUrl(input.destination) === normalizeAuditUrl(input.startUrl);
+}
+
+/**
+ * Another language on a product page. Uses the title line, the Product Details
+ * block, and image alt text. A menu that lists several languages is ignored.
+ * A Latin subtitle is not treated as another language by itself.
+ */
+export function foreignEdition(
+  text: string,
+  query: string,
+  extras?: { title?: string; alts?: readonly string[]; details?: string },
+): string | null {
   if (!/[A-Za-z]{3}/.test(query) || isOtherLanguage(query)) return null;
-  const details = text.match(/product details[\s\S]{0,1500}/i)?.[0] || text;
+  const details = extras?.details || text.match(/(?:product|book) details[\s\S]{0,1500}/i)?.[0] || "";
   const fields = [...details.matchAll(/\blanguage\b\s*[:\-]?\s*([A-Za-z]+)/gi)];
   for (const field of fields) {
     const value = field[1];
-    const window = details.slice(Math.max(0, (field.index || 0) - 40), (field.index || 0) + 120);
+    const window = details.slice(Math.max(0, (field.index || 0) - 40), (field.index || 0) + 140);
     const many = LANGUAGE_NAMES.filter((lang) => new RegExp(`\\b${lang}\\b`, "i").test(window));
     if (many.length > 1) continue;
     if (/^english$/i.test(value)) return null;
@@ -415,9 +460,12 @@ export function foreignEdition(text: string, query: string): string | null {
       return value[0].toUpperCase() + value.slice(1).toLowerCase();
     }
   }
-  if (foreignSubtitle(text, query)) return "another language";
-  const scripts = languagesIn(text.slice(0, 1500)).filter((lang) => SCRIPT_LANGUAGES.some(([, name]) => name === lang) && new RegExp(SCRIPT_LANGUAGES.find(([, name]) => name === lang)![0]).test(text.slice(0, 1500)));
-  return scripts[0] || null;
+  const titleLine = (extras?.title || "").split(/\n/)[0] || "";
+  const namedOnTitle = LANGUAGE_NAMES.find((lang) => new RegExp(`\\b${lang}\\b`, "i").test(titleLine));
+  if (namedOnTitle) return namedOnTitle;
+  const visual = `${titleLine}\n${(extras?.alts || []).join("\n")}`;
+  const script = SCRIPT_LANGUAGES.find(([pattern]) => pattern.test(visual));
+  return script ? script[1] : null;
 }
 
 export interface IssueStep {

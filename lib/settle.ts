@@ -2,7 +2,7 @@
 // completed check both use this, so a two-second skeleton is not the evidence.
 
 import type { Page } from "playwright";
-import { resultsVisible } from "./evidence.ts";
+import { productPagePending, resultsVisible } from "./evidence.ts";
 
 export interface SettleState {
   settled: boolean;
@@ -22,7 +22,7 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
   let stableSince = 0;
   let last = await probe(page);
   while (Date.now() - started < maxMs) {
-    const loading = isLoading(last);
+    const loading = isLoading(last) || productPagePending(page.url(), last.text);
     if (!loading && last.textLength > 40 && last.textLength === previous) {
       stable += 1;
       if (stable === 2) stableSince = Date.now();
@@ -40,7 +40,7 @@ export async function settlePage(page: Page, maxMs = MAX_WAIT_MS): Promise<Settl
     await page.waitForTimeout(Math.min(450, remaining));
     last = await probe(page);
   }
-  const loading = isLoading(last);
+  const loading = isLoading(last) || productPagePending(page.url(), last.text);
   return { settled: !loading, stillLoading: loading, textLength: last.textLength, imagesReady: last.imagesPending === 0 };
 }
 
