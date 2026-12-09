@@ -19,6 +19,7 @@ import {
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
 import { isAgentSideFinding } from "./evidence.ts";
+import { findingContradictsScreenshot } from "./suggestions.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
 import { flushRun, saveFile, setStep, setStepDetail } from "./runs.ts";
@@ -137,7 +138,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     }
 
     const stack = options.stack ?? createModelStack();
-    const driver = options.driver ?? new LlmJourneyDriver(stack.journey, budget, usage);
+    const driver = options.driver ?? new LlmJourneyDriver(stack.journey, budget, usage, deadline);
 
     setStep(rec, "discovering");
     const discovered = await stack.journey.structured({
@@ -155,6 +156,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       schema: DiscoveryOutput,
       maxTokens: 4096,
       budget,
+      deadline,
     });
     usage.push(discovered.usage);
 
@@ -222,6 +224,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           schema: EvaluationOutput,
           maxTokens: 6000,
           budget,
+          deadline,
         });
         usage.push(evaluated.usage);
         evaluation = evaluated.data;
@@ -229,13 +232,18 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         evaluationError = publicError(error);
       }
     } else {
-      evaluationError = "Findings were not requested because the run was out of time or tokens. Journey evidence is still in the report.";
+      evaluationError = "The findings step did not run because the run reached its time limit or token budget.";
     }
 
     const shotIds = new Set(screenshots.map((shot) => shot.id));
     const cited = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
     const agentSide = cited.filter((finding) => isAgentSideFinding(finding));
-    const modelFindings = cited.filter((finding) => !isAgentSideFinding(finding));
+    const contradicted = cited.filter(
+      (finding) => !isAgentSideFinding(finding) && findingContradictsScreenshot(finding, screenshots),
+    );
+    const modelFindings = cited.filter(
+      (finding) => !isAgentSideFinding(finding) && !findingContradictsScreenshot(finding, screenshots),
+    );
     const findings = [...measured, ...modelFindings]
       .map((finding) => ({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }))
       .sort((a, b) => b.severity - a.severity)
@@ -279,7 +287,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
       return sum + estimateCost(model, part.reduce((s, c) => s + c.inputTokens, 0), part.reduce((s, c) => s + c.outputTokens, 0)).usd;
     }, 0);
 
-    await finish({
+    const report: Report = {
       targetUrl: rec.url,
       finalUrl,
       generatedAt: new Date().toISOString(),
@@ -303,7 +311,9 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         ...(agentSide.length > 0
           ? [`${agentSide.length} model finding(s) were dropped because they described the test agent (a timeout, a repeated click, or a harness error) rather than the site.`]
           : []),
-        ...(evaluationError ? [`The findings pass did not complete: ${evaluationError}`] : []),
+        ...(contradicted.length > 0
+          ? [`${contradicted.length} model finding(s) were dropped because they contradicted a screenshot (for example, saying a dropdown never opened when the shot shows it loading).`]
+          : []),
       ],
       screenshots,
       usage: {
@@ -313,7 +323,16 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         priceNote: priceNote(models),
         calls: usage,
       },
-    });
+    };
+    if (evaluationError) {
+      await saveFile(rec.id, "partial.json", JSON.stringify(report, null, 2));
+      const journeyNote = useCases.map((useCase) => `${useCase.title}: ${useCase.status}`).join("; ");
+      rec.error = `This run did not finish. ${evaluationError} No usability findings were written, so this is not a completed audit.${journeyNote ? ` Tasks so far: ${journeyNote}.` : ""}`;
+      setStep(rec, "failed", rec.error);
+      await flushRun(rec.id);
+      return;
+    }
+    await finish(report);
   } catch (error) {
     rec.error = error instanceof UnsafeUrlError ? error.message : `The run failed: ${publicError(error)}`;
     if (!(error instanceof UnsafeUrlError)) console.error(`[run ${rec.id}]`, error);

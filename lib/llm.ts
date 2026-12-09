@@ -20,6 +20,8 @@ export interface StructuredCall<T extends z.ZodType> {
   schema: T;
   maxTokens?: number;
   budget?: TokenBudget;
+  /** Wall-clock deadline for the whole audit. Retries stop before this. */
+  deadline?: number;
 }
 
 export interface CallUsage {
@@ -131,22 +133,86 @@ export class TransientModelError extends Error {}
 
 export function isTransientModelError(error: unknown): boolean {
   if (error instanceof TransientModelError) return true;
-  const message = (error as Error)?.message || "";
-  return /Gemini HTTP (429|500|503)|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|rate limit/i.test(message);
+  return isTransientFetchError(error) || /Gemini HTTP (429|500|503)|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|rate limit/i.test(errorText(error));
+}
+
+export function isTimeLimitStop(error: unknown): boolean {
+  return /run time limit/i.test(errorText(error));
+}
+
+export function isTransientFetchError(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: string; message?: string } })?.cause;
+  const message = `${errorText(error)} ${cause?.code || ""} ${cause?.message || ""}`;
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network error|UND_ERR/i.test(message);
+}
+
+function errorText(error: unknown): string {
+  return (error as Error)?.message || "";
+}
+
+/** True when waiting `waitMs` would run past the audit deadline. */
+export function retryWouldExceed(now: number, waitMs: number, deadline?: number): boolean {
+  if (deadline == null) return false;
+  return now + waitMs > deadline - 1_500;
+}
+
+/** Other current Flash models to try when the primary keeps returning 503. Gemini 2.5 is not listed; it now 404s. */
+export function fallbackModelList(primary: string, envValue: string | undefined = process.env.GEMINI_FALLBACK_MODELS): string[] {
+  const defaults = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
+  const raw = envValue === undefined ? defaults : envValue.split(",");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const model = item.trim();
+    if (!model || model === primary || seen.has(model)) continue;
+    seen.add(model);
+    out.push(model);
+  }
+  return out;
+}
+
+export class ModelRoster {
+  private index = 0;
+  private failures = 0;
+  private models: string[];
+  constructor(models: string[]) {
+    this.models = models.length ? models : ["gemini-3.5-flash-lite"];
+  }
+  current(): string {
+    return this.models[Math.min(this.index, this.models.length - 1)];
+  }
+  noteFailure(kind: "transient" | "missing") {
+    if (kind === "missing") {
+      this.advance();
+      return;
+    }
+    this.failures += 1;
+    if (this.failures >= 2) this.advance();
+  }
+  noteSuccess() {
+    this.failures = 0;
+  }
+  private advance() {
+    this.failures = 0;
+    if (this.index < this.models.length - 1) this.index += 1;
+  }
 }
 
 type ThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM";
 
 export class GeminiProvider implements LLMProvider {
-  model: string;
   private thinking: ThinkingLevel;
   private limiter: PaceLimiter;
   private apiKey: string;
-  constructor(model: string, thinking: ThinkingLevel, limiter: PaceLimiter, apiKey = process.env.GEMINI_API_KEY || "") {
-    this.model = model;
+  private roster: ModelRoster;
+  constructor(roster: ModelRoster, thinking: ThinkingLevel, limiter: PaceLimiter, apiKey = process.env.GEMINI_API_KEY || "") {
+    this.roster = roster;
     this.thinking = thinking;
     this.limiter = limiter;
     this.apiKey = apiKey;
+  }
+  get model(): string {
+    return this.roster.current();
   }
 
   async structured<T extends z.ZodType>(call: StructuredCall<T>) {
@@ -199,7 +265,8 @@ export class GeminiProvider implements LLMProvider {
       generationConfig,
     };
 
-    const json = await this.post(body, withThinking, Boolean(responseSchema));
+    const posted = await this.post(body, withThinking, Boolean(responseSchema), call.deadline);
+    const json = posted.json;
     const candidate = json.candidates?.[0];
     const finish = candidate?.finishReason;
     if (json.promptFeedback?.blockReason || finish === "SAFETY") {
@@ -217,26 +284,57 @@ export class GeminiProvider implements LLMProvider {
       text: textOut,
       inputTokens: usage?.promptTokenCount ?? 0,
       outputTokens: (usage?.candidatesTokenCount ?? 0) + thoughts,
+      model: posted.model,
     };
   }
 
-  private async post(body: Record<string, unknown>, allowThinkingRetry: boolean, allowSchemaRetry: boolean): Promise<GeminiResponse> {
+  private async post(
+    body: Record<string, unknown>,
+    allowThinkingRetry: boolean,
+    allowSchemaRetry: boolean,
+    deadline?: number,
+  ): Promise<{ json: GeminiResponse; model: string }> {
     if (!this.apiKey) throw new Error("Set GEMINI_API_KEY. Gemini is the default model provider.");
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
     let last = "Gemini request failed.";
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (retryWouldExceed(Date.now(), 0, deadline)) {
+        throw new TransientModelError(`Stopped retrying because the run time limit was reached (${last}).`);
+      }
       await this.limiter.wait();
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": this.apiKey },
-        body: JSON.stringify(body),
-      });
-      if (response.status === 429 || response.status === 503 || response.status === 500) {
-        last = `Gemini HTTP ${response.status}`;
-        await response.arrayBuffer().catch(() => undefined);
+      if (retryWouldExceed(Date.now(), 0, deadline)) {
+        throw new TransientModelError(`Stopped retrying because the run time limit was reached (${last}).`);
+      }
+      const model = this.roster.current();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": this.apiKey },
+          body: JSON.stringify(body),
+        });
+      } catch (error) {
+        if (!isTransientFetchError(error)) throw error;
+        last = `network error: ${errorText(error)}`;
+        this.roster.noteFailure("transient");
         this.limiter.slowDown();
-        const wait = retryDelayMs(attempt, response.headers.get("retry-after")) + Math.floor(Math.random() * 500);
-        await new Promise((resolve) => setTimeout(resolve, wait));
+        await this.pauseForRetry(attempt, null, deadline, last);
+        continue;
+      }
+      if (response.status === 404) {
+        last = `Gemini HTTP 404 for ${model}`;
+        await response.arrayBuffer().catch(() => undefined);
+        const before = model;
+        this.roster.noteFailure("missing");
+        if (this.roster.current() === before) throw new Error(`${last}. No fallback model is left.`);
+        continue;
+      }
+      if (response.status === 429 || response.status === 503 || response.status === 500) {
+        last = `Gemini HTTP ${response.status} from ${model}`;
+        await response.arrayBuffer().catch(() => undefined);
+        this.roster.noteFailure("transient");
+        this.limiter.slowDown();
+        await this.pauseForRetry(attempt, response.headers.get("retry-after"), deadline, last);
         continue;
       }
       if (response.status === 400 && body.generationConfig && typeof body.generationConfig === "object") {
@@ -261,9 +359,18 @@ export class GeminiProvider implements LLMProvider {
       if (!response.ok) {
         throw new Error(`Gemini HTTP ${response.status}: ${raw.replace(this.apiKey, "[redacted]").slice(0, 280)}`);
       }
-      return JSON.parse(raw) as GeminiResponse;
+      this.roster.noteSuccess();
+      return { json: JSON.parse(raw) as GeminiResponse, model };
     }
     throw new TransientModelError(`${last} Gave up after retries. The model was busy or rate-limited; the task can be tried again.`);
+  }
+
+  private async pauseForRetry(attempt: number, retryAfter: string | null, deadline: number | undefined, last: string) {
+    const wait = Math.min(12_000, retryDelayMs(attempt, retryAfter)) + Math.floor(Math.random() * 400);
+    if (retryWouldExceed(Date.now(), wait, deadline)) {
+      throw new TransientModelError(`Stopped retrying because the run time limit was reached (${last}).`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
 
@@ -345,11 +452,15 @@ export function createModelStack(): ModelStack {
     ? Number(process.env.GEMINI_MIN_INTERVAL_MS)
     : 4000);
   const journeyModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-  const findingsModel = process.env.GEMINI_FINDINGS_MODEL || journeyModel;
+  const findingsModel = process.env.GEMINI_FINDINGS_MODEL || "";
   const findingsThinking = (process.env.GEMINI_FINDINGS_THINKING || "LOW").toUpperCase();
   const thinking: ThinkingLevel = findingsThinking === "MEDIUM" || findingsThinking === "MINIMAL" ? findingsThinking : "LOW";
+  const journeyRoster = new ModelRoster([journeyModel, ...fallbackModelList(journeyModel)]);
+  const findingsRoster = findingsModel
+    ? new ModelRoster([findingsModel, ...fallbackModelList(findingsModel)])
+    : journeyRoster;
   return {
-    journey: new GeminiProvider(journeyModel, "MINIMAL", limiter),
-    findings: new GeminiProvider(findingsModel, thinking, limiter),
+    journey: new GeminiProvider(journeyRoster, "MINIMAL", limiter),
+    findings: new GeminiProvider(findingsRoster, thinking, limiter),
   };
 }

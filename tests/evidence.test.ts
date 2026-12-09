@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { completionSupported, isAgentProblem, isAgentSideFinding } from "../lib/evidence.ts";
-import { actionKey, pageFingerprint, repeatRejection } from "../lib/progress.ts";
+import { actionKey, alternatingRejection, pageFingerprint, repeatRejection } from "../lib/progress.ts";
+import { findingContradictsScreenshot, isSearchField, pickSuggestion } from "../lib/suggestions.ts";
+import { fallbackModelList, isTransientFetchError, retryWouldExceed } from "../lib/llm.ts";
 import { geminiResponseSchema } from "../lib/json-schema.ts";
 import { DiscoveryOutput } from "../lib/schemas.ts";
 
@@ -51,6 +53,51 @@ test("timeouts and agent loops are not site findings", () => {
     }),
     false,
   );
+});
+
+test("alternating city and search clicks are rejected as a loop", () => {
+  const city = actionKey({ type: "click", targetId: "e1", label: "Mumbai" });
+  const search = actionKey({ type: "click", targetId: "e2", label: "Search" });
+  assert.equal(alternatingRejection([city, search], city), null);
+  assert.match(alternatingRejection([city, search, city], search) || "", /alternating/);
+  assert.match(alternatingRejection([city, search, city, search], city) || "", /alternating|already repeated/);
+});
+
+test("autocomplete picks the typed city and search fields are recognized", () => {
+  assert.equal(isSearchField({ name: "Where to?", role: "", type: "text" }), true);
+  assert.equal(isSearchField({ name: "Email", type: "email" }), false);
+  assert.equal(pickSuggestion(["Delhi", "Mumbai, Maharashtra", "Mumbai Airport"], "Mumbai"), 1);
+  assert.equal(pickSuggestion(["Goa", "Bengaluru"], "Mumbai"), -1);
+});
+
+test("a loading-dropdown screenshot cannot support a finding that the list never opened", () => {
+  assert.equal(
+    findingContradictsScreenshot(
+      { title: "Dropdown does not open", observation: "The suggestion dropdown did not appear after typing.", screenshot_id: "S5" },
+      [{ id: "S5", label: "suggestions loading: Mumbai" }],
+    ),
+    true,
+  );
+  assert.equal(
+    findingContradictsScreenshot(
+      { title: "Search requires a chosen city", observation: "The page says to select a destination from the list.", screenshot_id: "S5" },
+      [{ id: "S5", label: "suggestions loading: Mumbai" }],
+    ),
+    false,
+  );
+});
+
+test("model retries stop at the run deadline and network failures count as transient", () => {
+  assert.equal(retryWouldExceed(1_000, 5_000, 7_000), true);
+  assert.equal(retryWouldExceed(1_000, 1_000, 10_000), false);
+  assert.equal(retryWouldExceed(1_000, 30_000, undefined), false);
+  assert.equal(isTransientFetchError(new TypeError("fetch failed")), true);
+  assert.equal(isTransientFetchError(new Error("Gemini HTTP 400: bad schema")), false);
+  const fallbacks = fallbackModelList("gemini-3.5-flash-lite", undefined);
+  assert.ok(fallbacks.includes("gemini-3.5-flash"));
+  assert.equal(fallbacks.includes("gemini-3.5-flash-lite"), false);
+  assert.equal(fallbacks.includes("gemini-2.5-flash"), false);
+  assert.deepEqual(fallbackModelList("gemini-3.5-flash-lite", "gemini-3.8-flash, gemini-3.8-flash"), ["gemini-3.8-flash"]);
 });
 
 test("a repeated action from the same page state is rejected", () => {

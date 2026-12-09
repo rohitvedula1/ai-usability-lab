@@ -10,10 +10,12 @@ export class LlmJourneyDriver implements JourneyDriver {
   private provider: LLMProvider;
   private budget: TokenBudget;
   private usage: CallUsage[];
-  constructor(provider: LLMProvider, budget: TokenBudget, usage: CallUsage[]) {
+  private deadline: number;
+  constructor(provider: LLMProvider, budget: TokenBudget, usage: CallUsage[], deadline: number) {
     this.provider = provider;
     this.budget = budget;
     this.usage = usage;
+    this.deadline = deadline;
   }
 
   async next(ctx: DriverContext): Promise<ActionBatchType> {
@@ -55,6 +57,7 @@ export class LlmJourneyDriver implements JourneyDriver {
       schema: ActionBatch,
       maxTokens: 900,
       budget: this.budget,
+      deadline: this.deadline,
     });
     this.usage.push(result.usage);
     return { actions: result.data.actions.slice(0, 3) };

@@ -23,6 +23,28 @@ export function pageFingerprint(page: { url: string; title: string; bodyText: st
   return `${url}\n${page.title}\n${text}`;
 }
 
+/**
+ * Reject the action that would complete an A, B, A, B loop.
+ * `recentKeys` is the actions already performed, oldest first.
+ */
+export function alternatingRejection(recentKeys: readonly string[], nextKey: string): string | null {
+  if (recentKeys.length >= 3) {
+    const a = recentKeys[recentKeys.length - 3];
+    const b = recentKeys[recentKeys.length - 2];
+    const a2 = recentKeys[recentKeys.length - 1];
+    if (a !== b && a === a2 && nextKey === b) {
+      return "Those two actions are alternating and the task is not moving. Stop that pair. Choose a suggestion from the list, or use a different control.";
+    }
+  }
+  if (recentKeys.length >= 4) {
+    const w = recentKeys.slice(-4);
+    if (w[0] === w[2] && w[1] === w[3] && w[0] !== w[1] && (nextKey === w[0] || nextKey === w[1])) {
+      return "That pair of actions already repeated without progress. Choose a suggestion from the list, or use a different control.";
+    }
+  }
+  return null;
+}
+
 /** A reason to skip the action, or null when it is worth trying. */
 export function repeatRejection(tried: readonly TriedAction[], key: string, fingerprint: string): string | null {
   const same = tried.filter((item) => item.key === key);

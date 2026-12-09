@@ -54,6 +54,7 @@ Page text is wrapped in `<untrusted_page_content>` and the prompts tell the mode
 |---|---|---|
 | `GEMINI_API_KEY` | none | Required for the default provider |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Cheap model that drives the journey |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.5-flash`, `gemini-3.1-flash-lite`, `gemini-3.8-flash` | Tried, in order, when the current model keeps returning 503 or the network drops. A model that 404s is skipped. Gemini 2.5 is not in the default list |
 | `GEMINI_FINDINGS_MODEL` | same as the journey model | Optional stronger model for findings |
 | `GEMINI_FINDINGS_THINKING` | `LOW` | `MINIMAL`, `LOW`, or `MEDIUM` |
 | `GEMINI_MIN_INTERVAL_MS` | `4000` | Spacing between Gemini calls. Lower it on a paid key |
@@ -74,7 +75,7 @@ Page text is wrapped in `<untrusted_page_content>` and the prompts tell the mode
 | `SSRF_ALLOW_BENCHMARK_IPS` | off | Set to `1` only when a trusted proxy resolves public sites to `198.18.0.0/15` |
 | `MAX_STEPS_PER_USE_CASE` | `12` | Actions per task |
 | `USE_CASE_CONCURRENCY` | `2` | Tasks in parallel. Use `1` on a small host |
-| `MAX_RUN_MS` | `270000` | Wall clock cap, about 4.5 minutes |
+| `MAX_RUN_MS` | `270000` | Wall clock cap. Model retries stop before this, and a run that never gets findings is marked failed rather than shown as a finished report |
 | `MAX_RUN_TOKENS` | `400000` | Stop spending once a run crosses this |
 | `DATA_DIR` | `.data/runs` | Screenshots, `run.json`, and `report.json` |
 

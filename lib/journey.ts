@@ -6,8 +6,9 @@ import { describeTypedValue, type TestAccount } from "./accounts.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
 import { completionSupported, isAgentProblem } from "./evidence.ts";
-import { isTransientModelError } from "./llm.ts";
-import { actionKey, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
+import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
+import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
+import { isSearchField, isSearchSubmit, pickSuggestion } from "./suggestions.ts";
 import { sameSite } from "./site.ts";
 import {
   classifyPage,
@@ -76,6 +77,7 @@ interface PerformResult {
   hardStop: Extract<GuardDecision, { decision: "stop" }> | null;
   blocked: string | null;
   skipped: string | null;
+  suggestion?: { note: string; picked: string | null; loadingSeen: boolean };
 }
 
 const MAX_SHOTS = 10;
@@ -154,6 +156,8 @@ export async function runUseCaseJourney(opts: {
 
     const startSnap = snap;
     const tried: TriedAction[] = [];
+    const recentKeys: string[] = [];
+    let holdSearch = false;
     let stuck = "";
     let repeatSkips = 0;
     let transientTries = 0;
@@ -181,6 +185,11 @@ export async function runUseCaseJourney(opts: {
       } catch (error) {
         if (error instanceof TokenBudgetError) {
           notes = error.message;
+          status = "partial";
+          break;
+        }
+        if (isTimeLimitStop(error)) {
+          notes = safeMessage(error);
           status = "partial";
           break;
         }
@@ -227,7 +236,14 @@ export async function runUseCaseJourney(opts: {
         const element = action.targetId ? snap.elements.find((item) => item.id === action.targetId) : undefined;
         const key = actionKey({ type: action.type, targetId: action.targetId, text: action.text, label: element?.name });
         const fingerprint = pageFingerprint(snap);
-        const rejection = action.type === "scroll" || action.type === "wait" ? null : repeatRejection(tried, key, fingerprint);
+        const searchBlocked =
+          holdSearch && isSearchSubmit({ type: action.type, key: action.key }, element?.name || action.reason || "")
+            ? "Search was not pressed because a destination suggestion has not been chosen yet. Pick the matching city from the list first."
+            : null;
+        const rejection =
+          action.type === "scroll" || action.type === "wait"
+            ? null
+            : searchBlocked || alternatingRejection(recentKeys, key) || repeatRejection(tried, key, fingerprint);
         if (rejection) {
           repeatSkips += 1;
           stuck = `${rejection} Skipped ${action.type} on “${element?.name || action.targetId || "that control"}”.`;
@@ -270,7 +286,36 @@ export async function runUseCaseJourney(opts: {
         const afterSnap = await snapshotPage(page).catch(() => snap);
         if (!agentIssue && !performed.skipped) {
           tried.push({ key, before: beforeFingerprint, after: pageFingerprint(afterSnap) });
+          recentKeys.push(key);
+          if (recentKeys.length > 8) recentKeys.shift();
           if (beforeFingerprint !== pageFingerprint(afterSnap)) stuck = "";
+        }
+        if (performed.suggestion) {
+          const sugLabel =
+          performed.suggestion.picked
+            ? "suggestion selected"
+            : performed.suggestion.loadingSeen
+              ? "suggestions loading"
+              : "suggestion list";
+        const sugShot = await capture(`${opts.useCase.id} ${sugLabel}: ${performed.suggestion.picked || performed.suggestion.note}`, true);
+          push({
+            action: "suggestion",
+            target: performed.suggestion.picked || "suggestion list",
+            note: performed.suggestion.note,
+            url: page.url(),
+            screenshotId: sugShot,
+            problem: performed.suggestion.picked ? null : performed.suggestion.note,
+            agentIssue: !performed.suggestion.picked,
+          });
+          if (performed.suggestion.picked) {
+            holdSearch = false;
+            stuck = "";
+          } else {
+            holdSearch = true;
+            stuck = performed.suggestion.loadingSeen
+              ? "Suggestions were still loading. Do not press Search yet. When the list appears, choose the matching city."
+              : "No suggestion was selected. Choose the matching city from the list before pressing Search.";
+          }
         }
         if (performed.hardStop) {
           status = "stopped_at_boundary";
@@ -465,6 +510,7 @@ async function perform(
     }
   };
   page.on("response", onResponse);
+  let suggestion: PerformResult["suggestion"];
   try {
     if (action.type === "click") {
       await locator.evaluate((el) => {
@@ -484,7 +530,10 @@ async function perform(
       }
     } else if (action.type === "type") {
       await locator.click({ timeout: 5_000 });
-      await typeInto(page, locator, typedValue);
+      await typeInto(current, locator, typedValue);
+      if (isSearchField({ name: element.name, role: element.role, type: element.type, formText: element.formText })) {
+        suggestion = await settleSuggestions(current, typedValue);
+      }
     } else if (action.type === "select") {
       const choice = action.text || "";
       await locator.selectOption({ label: choice }).catch(async () => {
@@ -507,7 +556,7 @@ async function perform(
   const note = action.type === "type"
     ? describeTypedValue({ name: element.name, inputType: element.type, text: action.text || "", usedTestAccount: substitution !== null })
     : action.reason || `${action.type} ${element.name || element.id}`;
-  return { page: current, label: element.name || element.id, note, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null };
+  return { page: current, label: element.name || element.id, note, problem: null, meaningful: true, status, hardStop: blocked, blocked: null, skipped: null, suggestion };
 }
 
 async function adoptPopup(page: Page, known: Set<Page>, pinnedHost: string): Promise<Page | null> {
@@ -524,6 +573,69 @@ async function adoptPopup(page: Page, known: Set<Page>, pinnedHost: string): Pro
   }
   await popup.close().catch(() => {});
   return null;
+}
+
+export async function settleSuggestions(page: Page, query: string): Promise<{ note: string; picked: string | null; loadingSeen: boolean }> {
+  const started = Date.now();
+  let loadingSeen = false;
+  let options: { text: string; id: string }[] = [];
+  await page.waitForTimeout(350);
+  await page.waitForLoadState("networkidle", { timeout: 2_000 }).catch(() => {});
+  while (Date.now() - started < 4_500) {
+    const state = await readSuggestions(page);
+    if (state.loading) loadingSeen = true;
+    options = state.options;
+    if (!state.loading && options.length > 0) break;
+    if (!state.loading && Date.now() - started > 2_200) break;
+    await page.waitForTimeout(250);
+  }
+  const index = pickSuggestion(options.map((option) => option.text), query);
+  if (index >= 0) {
+    const choice = options[index];
+    const clicked = await page.locator(`[data-aul-suggest="${choice.id}"]`).first().click({ timeout: 3_000 }).then(() => true).catch(() => false);
+    if (clicked) {
+      await page.waitForTimeout(300);
+      return { picked: choice.text, loadingSeen, note: `Waited for suggestions and selected “${choice.text}”.` };
+    }
+  }
+  if (options.length > 0) {
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Enter");
+    return { picked: options[0].text, loadingSeen, note: `Confirmed suggestion “${options[0].text}” from the keyboard.` };
+  }
+  if (loadingSeen) {
+    return { picked: null, loadingSeen, note: "The suggestion list was still loading (a spinner or dots were visible). Search was not pressed." };
+  }
+  return { picked: null, loadingSeen, note: "Typed into the field. No suggestion list appeared before the wait ended." };
+}
+
+async function readSuggestions(page: Page): Promise<{ loading: boolean; options: { text: string; id: string }[] }> {
+  return page.evaluate(() => {
+    const clean = (value: string | null | undefined) => (value || "").replace(/\s+/g, " ").trim();
+    const visible = (el: Element) => {
+      const style = getComputedStyle(el);
+      if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) < 0.05) return false;
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      return rect.width > 2 && rect.height > 2;
+    };
+    document.querySelectorAll("[data-aul-suggest]").forEach((el) => el.removeAttribute("data-aul-suggest"));
+    const busy = document.querySelector("[aria-busy='true'], [class*='spinner' i], [class*='loading' i]");
+    const blob = clean(document.body?.innerText).slice(0, 2500);
+    const loading = Boolean((busy && visible(busy)) || /[●•⋯…]{2,}/.test(blob));
+    const nodes = Array.from(document.querySelectorAll("[role='option'], [role='listbox'] li, [class*='suggestion' i] li, [class*='autocomplete' i] li, [class*='pac-item']"));
+    const options: { text: string; id: string }[] = [];
+    for (const el of nodes) {
+      if (!visible(el)) continue;
+      const text = clean(el.textContent);
+      if (!text || text.length > 120 || /[●•⋯…]{2,}/.test(text)) continue;
+      const id = `s${options.length}`;
+      el.setAttribute("data-aul-suggest", id);
+      options.push({ text: text.slice(0, 120), id });
+      if (options.length >= 8) break;
+    }
+    return { loading, options };
+  });
 }
 
 async function typeInto(page: Page, locator: ReturnType<Page["locator"]>, text: string) {

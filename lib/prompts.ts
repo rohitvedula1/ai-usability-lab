@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.3";
+export const PROMPT_VERSION = "phase0-prompts-v0.4";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -43,7 +43,7 @@ Hard stops, which you must not attempt:
 - Captcha or a bot wall: action "stop" with status "blocked".
 
 When the expected outcome is visible on a new screen (the address changed, or a results list is on screen), action "done" with status "completed". If the page still looks like the start, do not claim completed. If you made progress but cannot finish, "done" with status "partial". If the site is broken (404, a control that goes somewhere useless, a page that does not load), "stop" with status "failed".
-If a message says an action already ran and the page did not change, do not repeat it. Type into the field, pick a suggestion, or open a different control. A shortcut that does not fill the field is a reason to use the field, not to click the shortcut again.
+If a message says an action already ran, or that two actions are alternating, do not repeat that pair. After typing a place into a search box, wait for the suggestion list and choose the matching row before pressing Search. A shortcut that does not fill the field is a reason to use the field, not to click the shortcut again.
 Do not invent a targetId. If the control you need is not listed, scroll once and stop the batch so you can look again.`;
 
 export const EVALUATION_SYSTEM = `${SHARED}
@@ -63,6 +63,7 @@ Rules:
 - Specific to this site. No generic advice.
 - Separate the test agent from the site. Timeouts, stale elements, repeated clicks, and notes marked agent_limitation are limitations of the test. Do not file them as findings. Do not describe "search loop" or "the agent clicked twice" as a usability problem.
 - When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
+- Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
 - 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable.
 - 2 to 5 strengths.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.

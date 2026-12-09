@@ -17,6 +17,14 @@
 - `--personas` and `--use-cases` (or `MAX_PERSONAS` / `MAX_USE_CASES_PER_PERSONA`) lower the caps for a test run. They cannot exceed 3 and 4.
 - `SSRF_ALLOW_BENCHMARK_IPS=1` allows `198.18.0.0/15` for a trusted proxy. The range stays blocked by default.
 
+## Follow-up fixes (autocomplete and Gemini 503s)
+
+- After typing into a search field, the browser waits for the suggestion list (network idle, then until the loading indicator is gone) and selects the matching row, or confirms it with ArrowDown and Enter. Search is not pressed until a suggestion is chosen.
+- Alternating pairs (city link, Search, city link, Search) are rejected, and the planner is told to choose a suggestion instead.
+- A finding that says a dropdown never opened is dropped when the cited screenshot is labeled as suggestions loading.
+- Gemini retries also cover `fetch failed` and similar network errors, switch to another current Flash model after repeated 503s (`GEMINI_FALLBACK_MODELS`), and stop when the run deadline is reached.
+- If the findings step does not run or fails, the run is marked failed and is not shown as a completed report. A `partial.json` file is kept for debugging.
+
 Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where the other spec files still describe static page views, two personas, or Claude as the only model, this file and the Phase 0 section of `claude_md_master_build_brief.md` are the ones to follow.
 
 ## Completed
