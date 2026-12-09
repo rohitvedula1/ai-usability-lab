@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { completionSupported, isAgentProblem, isAgentSideFinding } from "../lib/evidence.ts";
+import { alignCompletedNote, completionSupported, isAgentProblem, isAgentSideFinding, isTransientLoadingFinding, resultsVisible } from "../lib/evidence.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection } from "../lib/progress.ts";
 import { findingContradictsScreenshot, isSearchField, pickSuggestion, suggestionRows, type SuggestionCandidate } from "../lib/suggestions.ts";
 import { newSiteError } from "../lib/evidence.ts";
@@ -18,7 +18,37 @@ test("completion needs a new url, results, or a genuinely different screen", () 
     endText: "Search for books by title author",
   };
   assert.equal(completionSupported(home), false);
-  assert.equal(completionSupported({ ...home, endUrl: "https://www.bookswagon.com/search-books/notebook" }), true);
+  assert.equal(
+    completionSupported({
+      ...home,
+      endUrl: "https://www.bookswagon.com/search-books/notebook",
+      successCriteria: "Search results show books and prices",
+    }),
+    false,
+  );
+  assert.equal(
+    completionSupported({
+      ...home,
+      endUrl: "https://www.oyorooms.com/search?location=Delhi",
+      endTitle: "Hotels in Delhi",
+      endText: "skeleton skeleton skeleton",
+      successCriteria: "Hotels in Delhi are displayed with prices and ratings",
+      stillLoading: true,
+    }),
+    false,
+  );
+  const delhi = "288 OYOs in Delhi, India Hotel One rating 4.2 ₹529 Hotel Two rating 4.6 ₹799 ".repeat(6);
+  assert.equal(resultsVisible(delhi), true);
+  assert.equal(
+    completionSupported({
+      ...home,
+      endUrl: "https://www.oyorooms.com/search?location=Delhi",
+      endTitle: "Hotels in Delhi",
+      endText: delhi,
+      successCriteria: "Hotels in Delhi are displayed with prices and ratings",
+    }),
+    true,
+  );
   assert.equal(
     completionSupported({
       ...home,
@@ -26,6 +56,28 @@ test("completion needs a new url, results, or a genuinely different screen", () 
       endText: "Showing 24 results for notebook hardcover paperback fiction ".repeat(8),
     }),
     true,
+  );
+  const claimed = alignCompletedNote(
+    "Hotels in Delhi are displayed with prices and ratings on the search results page",
+    "skeleton",
+    true,
+    false,
+  );
+  assert.equal(claimed.status, "partial");
+  assert.match(claimed.notes, /placeholders/);
+  assert.equal(
+    isTransientLoadingFinding({
+      title: "Placeholder skeleton loader lacks status visibility during search",
+      observation: "The results view shows grey skeleton cards for a moment before hotels appear.",
+    }),
+    true,
+  );
+  assert.equal(
+    isTransientLoadingFinding({
+      title: "Results were still placeholders after the wait",
+      observation: "The page was still showing skeleton placeholders when the wait ended.",
+    }),
+    false,
   );
 });
 

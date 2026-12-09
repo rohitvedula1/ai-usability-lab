@@ -18,7 +18,7 @@ import {
 } from "./browser.ts";
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { createModelStack, estimateCost, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { isAgentSideFinding } from "./evidence.ts";
+import { isAgentSideFinding, isTransientLoadingFinding, PLACEHOLDERS_REMAINED } from "./evidence.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
 import { DISCOVERY_SYSTEM, EVALUATION_SYSTEM, PROMPT_VERSION, untrusted } from "./prompts.ts";
@@ -238,11 +238,12 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     const shotIds = new Set(screenshots.map((shot) => shot.id));
     const cited = evaluation.findings.filter((finding) => shotIds.has(finding.screenshot_id) && !duplicatesMeasured(finding, measured));
     const agentSide = cited.filter((finding) => isAgentSideFinding(finding));
+    const loadingNotes = cited.filter((finding) => !isAgentSideFinding(finding) && isTransientLoadingFinding(finding));
     const contradicted = cited.filter(
-      (finding) => !isAgentSideFinding(finding) && findingContradictsScreenshot(finding, screenshots),
+      (finding) => !isAgentSideFinding(finding) && !isTransientLoadingFinding(finding) && findingContradictsScreenshot(finding, screenshots),
     );
     const modelFindings = cited.filter(
-      (finding) => !isAgentSideFinding(finding) && !findingContradictsScreenshot(finding, screenshots),
+      (finding) => !isAgentSideFinding(finding) && !isTransientLoadingFinding(finding) && !findingContradictsScreenshot(finding, screenshots),
     );
     const findings = [...measured, ...modelFindings]
       .map((finding) => ({ ...finding, severity: Math.min(5, Math.max(1, Math.round(finding.severity))) }))
@@ -264,7 +265,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
         statusNotes: [
           status === journeyStatus ? outcome?.notes || model?.notes || "" : `${outcome?.notes || ""} ${model?.notes || ""}`.trim(),
           (journeyStatus === "completed" || model?.status === "completed") && status !== "completed"
-            ? "Not marked completed: the screen did not show a new address or results."
+            ? "Not marked completed: the settled page did not show the listings, prices, or ratings the task needed."
             : "",
         ]
           .filter(Boolean)
@@ -313,6 +314,9 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           : []),
         ...(contradicted.length > 0
           ? [`${contradicted.length} model finding(s) were dropped because they contradicted a screenshot (for example, saying a dropdown never opened when the shot shows it loading).`]
+          : []),
+        ...(loadingNotes.length > 0
+          ? [`${loadingNotes.length} model finding(s) were dropped because they described a brief loading skeleton or spinner, not a page that failed to render.`]
           : []),
       ],
       screenshots,
@@ -382,6 +386,23 @@ function measuredFindings(
           why_it_matters: `${personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona"} cannot complete "${useCase.id}" when the page does not load.`,
           recommendation: "Fix the link or the server error, and show a recovery path when a page is missing.",
           severity: 5,
+          confidence: "high",
+        });
+      }
+      if (step.problem === PLACEHOLDERS_REMAINED && step.screenshotId && useCase && !step.agentIssue) {
+        const personaName = personas.find((persona) => persona.id === useCase.persona_id)?.name || "The persona";
+        findings.push({
+          title: "Results were still placeholders after the wait",
+          persona_id: useCase.persona_id,
+          use_case_id: useCase.id,
+          screenshot_id: step.screenshotId,
+          page_url: step.url,
+          evidence_type: "observed",
+          observation: `After ${step.action} on “${step.target}”, the page was still skeleton placeholders when the wait ended. The screenshot is that unsettled page.`,
+          heuristic: NNG_HEURISTICS[0],
+          why_it_matters: `${personaName} could not see listings, prices, or ratings for ${useCase.title || "the task"}.`,
+          recommendation: "Render the results, or keep a status message until the listings are actually on screen.",
+          severity: 4,
           confidence: "high",
         });
       }

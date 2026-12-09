@@ -62,20 +62,93 @@ function textShifted(start: string, end: string): boolean {
   return union > 0 && shared / union < 0.72;
 }
 
-/** True when the page shows a new address, a results list, or a substantially different screen. */
-export function completionSupported(input: {
+/** Listings, prices, or a result count are on the page. A skeleton screen does not pass. */
+export function resultsVisible(text: string): boolean {
+  const sample = text.replace(/\s+/g, " ");
+  const prices = sample.match(/[₹$€£]\s?\d[\d,]*/g) || [];
+  const counts =
+    /\b\d[\d,]*\s+(?:oyo|hotels?|results?|rooms?|properties|products?|items?|listings?|books?)\b/i.test(sample) ||
+    /\b(?:showing|we found|found)\s+\d[\d,]*/i.test(sample);
+  return prices.length >= 2 || counts;
+}
+
+const LISTING_TASK = /price|rating|result|hotel|listing|product|room|item|book|oyo|search/i;
+
+export interface CompletionInput {
   startUrl: string;
   endUrl: string;
   startTitle: string;
   endTitle: string;
   startText: string;
   endText: string;
-}): boolean {
-  if (normalizeAuditUrl(input.startUrl) !== normalizeAuditUrl(input.endUrl)) return true;
-  const results = /\b(\d+\s+results|search results|showing\s+\d|results for|we found\s+\d|no results found)\b/i;
-  if (results.test(input.endText) && !results.test(input.startText.slice(0, 2500))) return true;
-  const startTitle = input.startTitle.trim();
-  const endTitle = input.endTitle.trim();
-  if (endTitle && startTitle && endTitle !== startTitle && textShifted(input.startText, input.endText)) return true;
-  return false;
+  successCriteria?: string;
+  stillLoading?: boolean;
+}
+
+/**
+ * Completed needs the settled page to show the outcome, not only a new URL.
+ * A search-style task needs listings, prices, or a result count.
+ */
+export function completionSupported(input: CompletionInput): boolean {
+  if (input.stillLoading) return false;
+  const moved = normalizeAuditUrl(input.startUrl) !== normalizeAuditUrl(input.endUrl);
+  const shifted = textShifted(input.startText, input.endText);
+  const endHasResults = resultsVisible(input.endText);
+  const startHasResults = resultsVisible(input.startText.slice(0, 2500));
+  const newResults = endHasResults && (!startHasResults || moved || shifted);
+  const criteria = (input.successCriteria || "").trim();
+  if (LISTING_TASK.test(criteria)) return newResults;
+  if (!moved && !shifted && !newResults) return false;
+  if (criteria) {
+    const overlap = criteriaOverlap(criteria, `${input.endTitle}\n${input.endText}`);
+    return overlap >= 2 && input.endText.length > 280;
+  }
+  return newResults || (moved && shifted && input.endText.length > 800);
+}
+
+function criteriaOverlap(criteria: string, page: string): number {
+  const skip = new Set(["that", "this", "with", "from", "page", "user", "they", "their", "shows", "shown", "visible", "displayed"]);
+  const words = criteria
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 4 && !skip.has(word));
+  const hay = page.toLowerCase();
+  return new Set(words.filter((word) => hay.includes(word))).size;
+}
+
+export const PLACEHOLDERS_REMAINED = "The page was still showing skeleton placeholders when the wait ended.";
+
+/** A finding about a brief skeleton or spinner. A loader that never clears is kept. */
+export function isTransientLoadingFinding(parts: { title: string; observation: string }): boolean {
+  const blob = `${parts.title}\n${parts.observation}`;
+  const aboutLoading = /skeleton|shimmer|placeholder|spinner|loading state|lacks status visibility|grey (?:box|card|placeholder)|still loading/i.test(blob);
+  if (!aboutLoading) return false;
+  const persistent = /never (?:loaded|rendered|appeared)|did not (?:load|render|appear)|didn't (?:load|render)|after the wait|remained (?:blank|empty|a skeleton)|still showing skeleton/i.test(blob);
+  return !persistent;
+}
+
+/** Keep a completed status only when the note matches the settled page. */
+export function alignCompletedNote(
+  note: string,
+  endText: string,
+  stillLoading: boolean,
+  evidenced: boolean,
+): { status: "completed" | "partial"; notes: string } {
+  if (!evidenced || stillLoading) {
+    return {
+      status: "partial",
+      notes: stillLoading
+        ? "Not marked completed: after waiting, the page was still showing placeholders rather than listings, prices, or ratings."
+        : "Not marked completed: the address changed, but the settled page did not show the listings, prices, or ratings the task needed.",
+    };
+  }
+  const claimsPrices = /\bprices?\b/i.test(note);
+  const claimsRatings = /\bratings?\b/i.test(note);
+  const hasPrices = /[₹$€£]\s?\d/.test(endText);
+  const hasRatings = /\brating\b|\b\d\.\d\b|\/\s*5|\bstars?\b/i.test(endText);
+  if ((claimsPrices && !hasPrices) || (claimsRatings && !hasRatings)) {
+    const seen = [resultsVisible(endText) ? "listings" : "", hasPrices ? "prices" : "", hasRatings ? "ratings" : ""].filter(Boolean);
+    return { status: "completed", notes: `Completed. The settled page shows ${seen.join(" and ") || "the new screen"}.` };
+  }
+  return { status: "completed", notes: note };
 }

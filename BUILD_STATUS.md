@@ -33,6 +33,12 @@
 - Skipped actions do not count toward the step budget. The journey allows 8 skips separately from real actions.
 - Live check on 9 Dec 2026: typing Bangalore on oyorooms.com selected "Bangalore, Karnataka, India", and Search then opened `https://www.oyorooms.com/search?location=Bangalore%2C%20Karnataka%2C%20India&city=Bangalore...` with the title "Hotels in Bangalore...".
 
+## Follow-up fixes (settled screenshots)
+
+- Before each screenshot, and again before the completed check, the browser waits up to 12 seconds for network idle, for skeleton/shimmer/placeholder/spinner blocks to leave, and for the text length to stay the same across two checks.
+- A task is completed only when that settled page shows the outcome. A search-style task needs listings, prices, or a result count. A new URL with grey placeholders is partial, and the status note is rewritten to match the settled page.
+- A finding about a brief skeleton or spinner is dropped. A page that is still placeholders when the wait ends is recorded as a finding.
+
 Owner decisions from 9 Dec 2026 override the earlier read-only prototype. Where the other spec files still describe static page views, two personas, or Claude as the only model, this file and the Phase 0 section of `claude_md_master_build_brief.md` are the ones to follow.
 
 ## Completed

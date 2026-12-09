@@ -1,5 +1,5 @@
 // Versioned prompts. Bump the version when wording changes so reports stay comparable.
-export const PROMPT_VERSION = "phase0-prompts-v0.5";
+export const PROMPT_VERSION = "phase0-prompts-v0.6";
 
 export function untrusted(label: string, body: string): string {
   const safe = body.replace(/<\/?untrusted_page_content[^>]*>/gi, "");
@@ -65,6 +65,7 @@ Rules:
 - When the agent repeated itself, look at what the site actually did: an error with no guidance, a link that does not do what its label says, a control that leaves the form empty. Report that, if a screenshot shows it.
 - Do not contradict a screenshot. If the image or its label shows a suggestion list or a loading indicator (dots, a spinner, "suggestions loading"), do not write that the dropdown failed to open. Say that suggestions were loading or visible, and describe what the persona did next.
 - A partial journey still needs findings when a screenshot shows a site problem: an error message, a control that did nothing, or text such as "please select a destination". Report that observed issue. Do not return an empty findings list in that case. Do not blame the site for a skipped or repeated agent action.
+- Do not file a finding about a skeleton, shimmer, spinner, or placeholder that is only a short loading state. A couple of seconds of grey cards is normal. Report a loading problem only when the journey note says the page was still showing placeholders after the wait.
 - 4 to 10 findings, most severe first. Fewer if the site is genuinely in good shape. Do not invent problems to fill a quota. Zero findings is acceptable only when no screenshot shows an error, a broken page, or a control that failed to do what its label says.
 - 2 to 5 strengths.
 - evidence_type is "observed" when the issue is visible in the screenshot or the measured HTTP status, "ai_interpretation" when it is a reasoned inference, "unverified_hypothesis" when only a real user could confirm it.

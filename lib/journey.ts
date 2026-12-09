@@ -5,7 +5,8 @@ import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
-import { completionSupported, isAgentProblem, newSiteError } from "./evidence.ts";
+import { alignCompletedNote, completionSupported, isAgentProblem, newSiteError, PLACEHOLDERS_REMAINED } from "./evidence.ts";
+import { settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -120,12 +121,20 @@ export async function runUseCaseJourney(opts: {
     steps.push({ index: steps.length + 1, ...step });
   };
 
+  let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0 };
   const capture = async (label: string, force = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
+    lastSettle = await settlePage(page).catch(() => lastSettle);
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
     return opts.onScreenshot(jpeg, label, page.url());
+  };
+  const notePlaceholders = () => {
+    const step = steps[steps.length - 1];
+    if (!step?.screenshotId || !lastSettle.stillLoading || step.problem) return;
+    step.problem = PLACEHOLDERS_REMAINED;
+    step.agentIssue = false;
   };
 
   try {
@@ -143,6 +152,7 @@ export async function runUseCaseJourney(opts: {
       screenshotId: landingShot,
       problem: opened.error,
     });
+    notePlaceholders();
     if (opened.error && !page.url().startsWith("http")) {
       return finish(opts.useCase.id, "failed", `The page did not load: ${opened.error}`, steps, page.url());
     }
@@ -227,10 +237,17 @@ export async function runUseCaseJourney(opts: {
         if (action.type === "done" || action.type === "stop") {
           status = terminalStatus(action);
           notes = action.note || action.reason || notes || "The planner ended the task.";
-          const now = await snapshotPage(page).catch(() => snap);
-          if (status === "completed" && !completionSupported(evidenceInput(startSnap, now))) {
-            status = "partial";
-            notes = `${notes} Not marked completed: the page was still the starting screen, with no new address or results.`.trim();
+          if (status === "completed") {
+            lastSettle = await settlePage(page).catch(() => lastSettle);
+            const now = await snapshotPage(page).catch(() => snap);
+            const evidencedNow = completionSupported({
+              ...evidenceInput(startSnap, now),
+              successCriteria: opts.useCase.success_criteria,
+              stillLoading: lastSettle.stillLoading,
+            });
+            const aligned = alignCompletedNote(notes, now.bodyText, lastSettle.stillLoading, evidencedNow);
+            status = aligned.status;
+            notes = aligned.notes;
           }
           stopLoop = true;
           break;
@@ -290,6 +307,7 @@ export async function runUseCaseJourney(opts: {
           problem,
           agentIssue,
         });
+        notePlaceholders();
         const afterSnap = await snapshotPage(page).catch(() => snap);
         const siteError = newSiteError(snap.bodyText, afterSnap.bodyText);
         if (siteError && !agentIssue) {
@@ -323,6 +341,7 @@ export async function runUseCaseJourney(opts: {
             problem: performed.suggestion.picked ? null : performed.suggestion.note,
             agentIssue: !performed.suggestion.picked,
           });
+          notePlaceholders();
           if (performed.suggestion.picked) {
             holdSearch = false;
             stuck = "";
@@ -380,11 +399,18 @@ export async function runUseCaseJourney(opts: {
       if (replan) continue;
     }
 
+    lastSettle = await settlePage(page).catch(() => lastSettle);
     const endSnap = await snapshotPage(page).catch(() => startSnap);
-    const evidenced = completionSupported(evidenceInput(startSnap, endSnap));
-    if (status === "completed" && !evidenced) {
-      status = "partial";
-      notes = `${notes} Not marked completed: the page was still the starting screen, with no new address or results.`.trim();
+    let evidenced = completionSupported({
+      ...evidenceInput(startSnap, endSnap),
+      successCriteria: opts.useCase.success_criteria,
+      stillLoading: lastSettle.stillLoading,
+    });
+    if (status === "completed") {
+      const aligned = alignCompletedNote(notes, endSnap.bodyText, lastSettle.stillLoading, evidenced);
+      status = aligned.status;
+      notes = aligned.notes;
+      evidenced = status === "completed";
     }
     if (!notes) {
       notes = actionsDone >= opts.maxSteps
