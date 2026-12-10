@@ -556,7 +556,8 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
     await Promise.all(
       queue.slice(index, index + 4).map(async (cover) => {
         const upstream = upstreamImageUrl(cover.src, page.url());
-        const missing = cover.broken || (upstream && sameSite(upstream, page.url()) ? await coverIsPlaceholder(page, cache, upstream, cover.src) : false);
+        const probed = cover.broken || (upstream && sameSite(upstream, page.url()) ? await coverIsPlaceholder(page, cache, upstream, cover.src) : false);
+        const missing = probed || (await paintedPlaceholder(page, cover.src));
         if (!missing && !/no image available/i.test(cover.alt)) return;
         const label = cover.alt || "No Image Available";
         srcs.push(cover.src);
@@ -583,6 +584,49 @@ async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstr
   }
   cache.set(upstream, missing);
   return missing;
+}
+
+/** The Bookswagon "No Image" graphic is mostly empty, with the icon in the middle. A real cover, even a pale one, has ink toward the edges. */
+async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
+  return page
+    .evaluate((wanted) => {
+      const img = Array.from(document.images).find((item) => {
+        const current = item.currentSrc || item.src || "";
+        return current === wanted || current.includes(wanted.slice(-48));
+      });
+      if (!img || !img.complete || img.naturalWidth < 8) return false;
+      const canvas = document.createElement("canvas");
+      const width = 24;
+      const height = 32;
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) return false;
+      try {
+        context.drawImage(img, 0, 0, width, height);
+      } catch {
+        return false;
+      }
+      let light = 0;
+      let inkCenter = 0;
+      let inkEdge = 0;
+      const pixels = context.getImageData(0, 0, width, height).data;
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const index = (y * width + x) * 4;
+          const pale = pixels[index] > 236 && pixels[index + 1] > 236 && pixels[index + 2] > 228;
+          if (pale) {
+            light += 1;
+            continue;
+          }
+          const center = x > 5 && x < 19 && y > 7 && y < 27;
+          if (center) inkCenter += 1;
+          else inkEdge += 1;
+        }
+      }
+      return light / (width * height) > 0.7 && inkCenter > 6 && inkEdge * 2 < inkCenter;
+    }, src)
+    .catch(() => false);
 }
 
 async function probeCoverUrl(page: Page, url: string): Promise<boolean> {

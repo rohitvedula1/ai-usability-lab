@@ -23,7 +23,7 @@ export function goalSubject(useCase: { title?: string; scenario?: string; task_h
     const cleaned = trimSubject(named[1]);
     if (cleaned && !isGenericSubject(cleaned) && !isMenuLabel(cleaned)) return cleaned;
   }
-  const proper = blob.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/);
+  const proper = blob.match(/\b([A-Z][a-z]+(?:\s+(?:of|the|a|an|and)\s+[A-Z][a-z]+|\s+[A-Z][a-z]+)+)\b/);
   if (proper && !isMenuLabel(proper[1]) && !/^(James Clear|New Delhi|United States)$/.test(proper[1])) return proper[1];
   const trending = blob.match(/\btrending(?:\s+[a-z0-9]+){0,4}\s+books?\b/i);
   if (trending) return trending[0].replace(/^(a|an)\s+/i, "");
@@ -59,6 +59,32 @@ export function genericPhrase(text: string): string | null {
 export function shopStartState(start: string): string {
   if (/^at the top of the homepage\b/i.test(start.trim())) return start.trim();
   return "At the top of the homepage, with no account.";
+}
+
+/** The book named by the task title, including small words such as "of". */
+export function taskBookTitle(useCase: { title?: string; scenario?: string; task_hints?: readonly string[] }): string {
+  const fromTitle = (useCase.title || "").match(/\bfind and add\s+(.+?)\s+to the cart\b/i);
+  const titled = fromTitle?.[1]?.trim() || "";
+  if (titled.split(/\s+/).length >= 2 && !isMenuLabel(titled)) return titled;
+  return goalSubject(useCase);
+}
+
+/** The label and context should name the task's book, not a different genre. */
+export function personaForBook(label: string, context: string, book: string): { label: string; context: string } {
+  if (!label.trim()) {
+    const contradicts = /\b(fiction|novels?)\b/i.test(context) && !/\b(fiction|novel)\b/i.test(book);
+    return { label, context: contradicts ? `They are looking for ${book}.` : context };
+  }
+  const nextLabel = label
+    .replace(/\b(?:a |an )?(?:fiction|non-?fiction)\s+reader\b/gi, "a reader")
+    .replace(/\blooking for\s+[^.]+/i, `looking for ${book}`)
+    .replace(/\bbestseller novels\b/gi, book)
+    .replace(/\s{2,}/g, " ")
+    .replace(/,\s*,/g, ",")
+    .trim();
+  const labeled = nextLabel.toLowerCase().includes(book.toLowerCase()) ? nextLabel : `${nextLabel.replace(/[.\s]+$/, "")}, looking for ${book}`;
+  const contradicts = /\b(fiction|novels?)\b/i.test(context) && !/\b(fiction|novel)\b/i.test(book);
+  return { label: labeled, context: contradicts ? `They are looking for ${book}.` : context };
 }
 
 /** A shop task title is always this sentence, built from the query that was typed. */
@@ -184,7 +210,7 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; labe
   const label = persona.label ? withoutContradictoryArrival(persona.label, startState) : persona.label;
   const shop = useCases.find((useCase) => useCase.persona_id === persona.id && kindOf(useCase) === "cart");
   if (!shop) return label === persona.label ? persona : { ...persona, label };
-  const subject = goalSubject(shop);
+  const subject = taskBookTitle(shop);
   if (!subject || /^a matching item$/i.test(subject) || subject.split(/\s+/).length < 2) return label === persona.label ? persona : { ...persona, label };
   const visible = catalog.map((card) => bookTitleFromCard(card) || "").filter((title) => title.length > 2);
   const titlesIn = (text: string) => [...text.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,6})\b/g)].map((match) => match[1]);
@@ -199,7 +225,8 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; labe
   for (const title of titlesIn(context)) {
     if (!allowed(title)) context = context.split(title).join(subject);
   }
-  return { ...persona, label, primary_goal: `Find and add ${subject} to the cart.`, context, evidence };
+  const copy = personaForBook(label || "", context, subject);
+  return { ...persona, label: copy.label, primary_goal: `Find and add ${subject} to the cart.`, context: copy.context, evidence };
 }
 
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */

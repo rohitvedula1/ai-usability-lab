@@ -584,7 +584,9 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
         ? `${joinAnd(missingNames)} on the homepage show “No Image Available”.`
         : home
           ? "A book card on the homepage shows “No Image Available”."
-          : `A result card for “${name}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`,
+          : missingNames.length
+            ? `A result card for “${missingNames[0]}” says “No Image Available”, so the cover cannot be used to identify it. The title is still listed.`
+            : "A result card says “No Image Available”, so the cover cannot be used to identify it.",
       severity: 2,
     });
   }

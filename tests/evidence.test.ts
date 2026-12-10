@@ -997,6 +997,25 @@ test("cards below the screenshot are not named", () => {
   assert.doesNotMatch(language?.observation || "", /Page text shows|Malayalam|Punjabi/);
 });
 
+test("a missing cover says the title is listed only when the title is in the shot", () => {
+  const url = "https://www.bookswagon.com/search-books/the-psychology-of-money";
+  const hidden = resultPageIssues(
+    "The Psychology of Money",
+    ["[[/book/psychology-money-morgan-housel/9789390166268 Cover of The Psychology of Money]] No Image Available"],
+    "No Image Available",
+    url,
+  ).find((issue) => /no product image|No Image/i.test(issue.title));
+  assert.doesNotMatch(hidden?.observation || "", /still listed/);
+  const shown = resultPageIssues(
+    "The Psychology of Money",
+    ["The Psychology of Money Morgan Housel 4.5 ₹275 No Image Available [[/book/psychology-money-morgan-housel/9789390166268 Cover of The Psychology of Money]]"],
+    "",
+    url,
+  ).find((issue) => /no product image|No Image/i.test(issue.title));
+  assert.match(shown?.observation || "", /The Psychology of Money/);
+  assert.match(shown?.observation || "", /still listed/);
+});
+
 test("duplicate homepage missing-cover findings become one severity-2 finding", () => {
   const merged = mergeHomepageCoverFindings([
     { title: "Homepage cards have no cover", observation: "A book card on the homepage shows “No Image Available”.", severity: 1, screenshot_id: "S1" },

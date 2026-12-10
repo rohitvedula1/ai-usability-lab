@@ -3,7 +3,7 @@
 // performs it, and records a screenshot at each meaningful step.
 import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
-import { applyTypedQuery } from "./goals.ts";
+import { applyTypedQuery, personaForBook, taskBookTitle } from "./goals.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
 import {
@@ -191,7 +191,9 @@ export async function runUseCaseJourney(opts: {
   const push = (step: Omit<JourneyStep, "index">) => {
     const prev = steps[steps.length - 1];
     if (prev && sameResultsStep(prev.url, step.url, step.action)) return;
-    steps.push({ index: steps.length + 1, ...step, note: stepNote(step.action, step.target, step.note || ""), settled: lastShotSettled });
+    const noted = stepNote(step.action, step.target, step.note || "");
+    const note = lastShotSettled || /loading block was still visible/i.test(noted) ? noted : `${noted.replace(/\.$/, "")}. A loading block was still visible.`;
+    steps.push({ index: steps.length + 1, ...step, note, settled: lastShotSettled });
   };
 
   let lastSettle: SettleState = { settled: true, stillLoading: false, textLength: 0, imagesReady: true };
@@ -385,7 +387,7 @@ export async function runUseCaseJourney(opts: {
         empty = cartIsEmpty((await snapshotPage(page).catch(() => startSnap)).bodyText);
       }
       lastSettle = await settlePage(page).catch(() => lastSettle);
-      const shot = await capture(`${opts.useCase.id} opened the cart`, true);
+      const shot = await capture(`${opts.useCase.id} Go to Cart`, true);
       if (empty && shot) {
         cartLost = true;
         status = "partial";
@@ -838,6 +840,13 @@ export async function runUseCaseJourney(opts: {
           const previousTitle = opts.useCase.title;
           const updated = applyTypedQuery(opts.useCase, searchedFor);
           if (updated.title !== previousTitle) opts.onRetitle?.(previousTitle, updated.title);
+          const book = taskBookTitle(updated);
+          if (book && !/^a matching item$/i.test(book)) {
+            opts.persona.primary_goal = `Find and add ${book} to the cart.`;
+            const copy = personaForBook(opts.persona.label, opts.persona.context, book);
+            opts.persona.label = copy.label;
+            opts.persona.context = copy.context;
+          }
           opts.useCase.title = updated.title;
           opts.useCase.scenario = updated.scenario || opts.useCase.scenario;
           opts.useCase.success_criteria = updated.success_criteria || opts.useCase.success_criteria;

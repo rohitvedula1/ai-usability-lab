@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney, withoutContradictoryArrival } from "../lib/goals.ts";
+import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, personaForBook, prepareUseCases, shopScenario, shopStartState, siteJourney, taskBookTitle, withoutContradictoryArrival } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -276,4 +276,17 @@ test("persona text follows the cart task and the books on the landing page", () 
     withoutContradictoryArrival("Aarav, a fiction reader in Delhi looking for popular bestsellers, lands from a search engine.", "At the top of the homepage, with no account."),
     "Aarav, a fiction reader in Delhi looking for popular bestsellers.",
   );
+  assert.equal(taskBookTitle({
+    title: "Find and add The Psychology of Money to the cart",
+    scenario: "Rohan finds The Psychology on the landing page.",
+    task_hints: ["search for books"],
+  }), "The Psychology of Money");
+  const rohan = personaForBook(
+    "Rohan, a fiction reader in Delhi looking for bestseller novels",
+    "Rohan is looking to buy popular contemporary fiction and self-help titles featured on bestseller lists.",
+    "The Psychology of Money",
+  );
+  assert.equal(rohan.label, "Rohan, a reader in Delhi looking for The Psychology of Money");
+  assert.equal(rohan.context, "They are looking for The Psychology of Money.");
+  assert.doesNotMatch(`${rohan.label} ${rohan.context}`, /\bfiction\b|\bnovels?\b/i);
 });

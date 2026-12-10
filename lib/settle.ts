@@ -177,33 +177,46 @@ export async function addToCartSpinning(page: Page): Promise<boolean> {
     .catch(() => false);
 }
 
-/** Grey cards and button spinners in view. Returns true when they have cleared. */
-export async function settleChrome(page: Page, maxMs = 4_000): Promise<boolean> {
+async function chromeBusy(page: Page): Promise<boolean> {
+  const busy = await page
+    .evaluate(() => {
+      const shown = (el: Element, minW: number, minH: number) => {
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width >= minW && rect.height >= minH && rect.bottom > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth && rect.right > 0;
+      };
+      const skeleton = Array.from(document.querySelectorAll("[class*='skeleton' i], [class*='shimmer' i], [class*='pulse' i]")).some((el) => {
+        if (!shown(el, 40, 12)) return false;
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        return text.length < 2;
+      });
+      const spin = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some((el) => shown(el, 8, 8));
+      return skeleton || spin;
+    })
+    .catch(() => false);
+  return busy || (await addToCartSpinning(page));
+}
+
+async function waitForQuiet(page: Page, maxMs: number): Promise<boolean> {
   const started = Date.now();
   while (Date.now() - started < maxMs) {
-    const busy = await page
-      .evaluate(() => {
-        const shown = (el: Element, minW: number, minH: number) => {
-          const style = getComputedStyle(el);
-          if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
-          const rect = el.getBoundingClientRect();
-          return rect.width >= minW && rect.height >= minH && rect.bottom > 0 && rect.top < window.innerHeight;
-        };
-        const skeleton = Array.from(document.querySelectorAll("[class*='skeleton' i], [class*='shimmer' i], [class*='pulse' i]")).some((el) => {
-          if (!shown(el, 48, 24)) return false;
-          const text = (el.textContent || "").replace(/\s+/g, " ").trim();
-          return text.length < 2;
-        });
-        const spin = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some((el) => shown(el, 8, 8));
-        return skeleton || spin;
-      })
-      .catch(() => false);
-    if (!busy && !(await addToCartSpinning(page))) return true;
+    if (!(await chromeBusy(page))) return true;
     const remaining = maxMs - (Date.now() - started);
     if (remaining <= 0) break;
     await page.waitForTimeout(Math.min(250, remaining));
   }
   return false;
+}
+
+/** Grey cards and button spinners in view. Returns true when they have cleared. */
+export async function settleChrome(page: Page, maxMs = 4_000): Promise<boolean> {
+  if (await waitForQuiet(page, maxMs)) return true;
+  const scrollMs = Math.min(3_000, maxMs);
+  await page.evaluate(() => window.scrollBy(0, Math.round(window.innerHeight * 0.8))).catch(() => {});
+  await waitForQuiet(page, scrollMs);
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+  return waitForQuiet(page, scrollMs);
 }
 
 export async function settleAddToCart(page: Page, maxMs = 6_000): Promise<void> {
