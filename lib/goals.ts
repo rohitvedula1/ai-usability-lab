@@ -69,12 +69,21 @@ export function taskBookTitle(useCase: { title?: string; scenario?: string; task
   return goalSubject(useCase);
 }
 
+/** Context that names the person and the cart task. A vague "They are looking…" line is replaced. */
+export function fitPersonaContext(name: string, context: string, book: string): string {
+  const who = name.trim();
+  const named = who && new RegExp(`\\b${who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(context);
+  const hasBook = Boolean(book) && context.toLowerCase().includes(book.toLowerCase());
+  const vague = /^\s*they\b/i.test(context.trim()) || /\ba trending book\b/i.test(context);
+  if (named && hasBook && !vague) return context;
+  if (!who) return `They want to find ${book} and add it to the cart.`;
+  return `${who} wants to find ${book} and add it to the cart.`;
+}
+
 /** The label and context should name the task's book, not a different genre. */
 export function personaForBook(label: string, context: string, book: string): { label: string; context: string } {
-  if (!label.trim()) {
-    const contradicts = /\b(fiction|novels?)\b/i.test(context) && !/\b(fiction|novel)\b/i.test(book);
-    return { label, context: contradicts ? `They are looking for ${book}.` : context };
-  }
+  const who = label.match(/^([A-Z][a-z]+)\b/)?.[1] || "";
+  if (!label.trim()) return { label, context: fitPersonaContext(who, context, book) };
   const nextLabel = label
     .replace(/\b(?:a |an )?(?:fiction|non-?fiction)\s+reader\b/gi, "a reader")
     .replace(/\blooking for\s+[^.]+/i, `looking for ${book}`)
@@ -83,8 +92,7 @@ export function personaForBook(label: string, context: string, book: string): { 
     .replace(/,\s*,/g, ",")
     .trim();
   const labeled = nextLabel.toLowerCase().includes(book.toLowerCase()) ? nextLabel : `${nextLabel.replace(/[.\s]+$/, "")}, looking for ${book}`;
-  const contradicts = /\b(fiction|novels?)\b/i.test(context) && !/\b(fiction|novel)\b/i.test(book);
-  return { label: labeled, context: contradicts ? `They are looking for ${book}.` : context };
+  return { label: labeled, context: fitPersonaContext(who, context, book) };
 }
 
 /** "Self-Improvement Enthusiast, looking for Atomic Habits" keeps the person's name. */
@@ -246,7 +254,7 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; labe
   }
   const copy = personaForBook(label || "", context, subject);
   const named = persona.name ? readablePersonaLabel(persona.name, copy.label || label || "", subject) : copy.label;
-  return { ...persona, label: named || persona.label, primary_goal: `Find and add ${subject} to the cart.`, context: copy.context, evidence };
+  return { ...persona, label: named || persona.label, primary_goal: `Find and add ${subject} to the cart.`, context: fitPersonaContext(persona.name, copy.context, subject), evidence };
 }
 
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */

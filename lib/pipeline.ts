@@ -19,7 +19,7 @@ import {
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, bookTitleFromCard, cleanPersonaEvidence, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, mergeHomepageCoverFindings, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, bookTitleFromCard, cleanPersonaEvidence, dedupeFindings, groundStrength, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, mergeHomepageCoverFindings, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
 import { alignPersonaWithTasks, prepareUseCases } from "./goals.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -386,7 +386,10 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
     }, 0);
 
     const unsettledShots = new Set(useCases.flatMap((useCase) => useCase.steps.filter((step) => step.settled === false && step.screenshotId).map((step) => step.screenshotId as string)));
-    const reportStrengths = evaluation.strengths.filter((item) => !item.screenshot_id || (shotIds.has(item.screenshot_id) && !unsettledShots.has(item.screenshot_id))).slice(0, 5);
+    const reportStrengths = evaluation.strengths
+      .filter((item) => !item.screenshot_id || (shotIds.has(item.screenshot_id) && !unsettledShots.has(item.screenshot_id)))
+      .map((item) => groundStrength(item, screenshots.find((shot) => shot.id === item.screenshot_id)))
+      .slice(0, 5);
     const report: Report = {
       targetUrl: rec.url,
       finalUrl,

@@ -585,6 +585,16 @@ export function unfinishedCartNote(title: string, reason: "no-button" | "not-ope
   return `The product page for “${name}” opened, but the book was not added and the cart was not opened.`;
 }
 
+/** A cart screenshot supports a guest add. It does not support checkout when the journey stopped there. */
+export function groundStrength<T extends { title: string; detail: string }>(item: T, shot?: { url?: string; label?: string }): T {
+  const blob = `${item.title} ${item.detail}`;
+  const onCart = Boolean(shot && (/\/cart\b/i.test(shot.url || "") || /\bcart\b/i.test(shot.label || "")));
+  const claimsBeyond = /\b(proceed|checkout|check out|place (?:an |the )?order|pay now|payment)\b/i.test(blob);
+  const aboutGuest = /\b(guest|log(?:ging)? in|login|sign in|account)\b/i.test(blob);
+  if (!onCart || !claimsBeyond || !aboutGuest) return item;
+  return { ...item, detail: "A guest can add an item to the cart without logging in." };
+}
+
 /** A quoted card in persona evidence keeps the book title and drops a glued price. */
 export function cleanPersonaEvidence(text: string): string {
   return text.replace(/['"]([^'"]{8,120})['"]/g, (full, inner: string) => {

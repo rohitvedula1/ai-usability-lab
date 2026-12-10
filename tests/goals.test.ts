@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, personaForBook, prepareUseCases, readablePersonaLabel, shopScenario, shopStartState, siteJourney, taskBookTitle, withoutContradictoryArrival } from "../lib/goals.ts";
+import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, fitPersonaContext, genericPhrase, personaForBook, prepareUseCases, readablePersonaLabel, shopScenario, shopStartState, siteJourney, taskBookTitle, withoutContradictoryArrival } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -288,7 +288,14 @@ test("persona text follows the cart task and the books on the landing page", () 
     "The Psychology of Money",
   );
   assert.equal(rohan.label, "Rohan, a reader in Delhi looking for The Psychology of Money");
-  assert.equal(rohan.context, "They are looking for The Psychology of Money.");
+  assert.equal(rohan.context, "Rohan wants to find The Psychology of Money and add it to the cart.");
+  assert.equal(fitPersonaContext("Aarav", "They are looking for a trending book.", "Atomic Habits"), "Aarav wants to find Atomic Habits and add it to the cart.");
+  const vague = alignPersonaWithTasks(
+    { id: "p1", name: "Aarav", label: "Aarav, a reader", context: "They are looking for a trending book.", primary_goal: "Browse.", evidence: [] },
+    [{ persona_id: "p1", title: "Find and add Atomic Habits to the cart", scenario: "Add Atomic Habits.", success_criteria: "The cart contains Atomic Habits.", task_hints: ["search for Atomic Habits"] }],
+  );
+  assert.equal(vague.context, "Aarav wants to find Atomic Habits and add it to the cart.");
+  assert.equal(vague.primary_goal, "Find and add Atomic Habits to the cart.");
   assert.doesNotMatch(`${rohan.label} ${rohan.context}`, /\bfiction\b|\bnovels?\b/i);
   assert.equal(
     readablePersonaLabel("Aarav", "Self-Improvement Enthusiast, looking for Atomic Habits", "Atomic Habits"),

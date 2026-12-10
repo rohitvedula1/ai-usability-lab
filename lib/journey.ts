@@ -3,7 +3,7 @@
 // performs it, and records a screenshot at each meaningful step.
 import type { Browser, Page, Response } from "playwright";
 import { describeTypedValue, type TestAccount } from "./accounts.ts";
-import { applyTypedQuery, personaForBook, taskBookTitle } from "./goals.ts";
+import { applyTypedQuery, fitPersonaContext, personaForBook, taskBookTitle } from "./goals.ts";
 import { assessAction, hardStopUrl, inferFormContext, type GuardDecision } from "./boundary.ts";
 import { TokenBudgetError } from "./config.ts";
 import {
@@ -59,7 +59,7 @@ import {
   resultPageIssues,
   taskKind,
 } from "./evidence.ts";
-import { addToCartSpinning, blankCoversInView, dismissSkeletonSuggestion, pauseHero, settleAddToCart, settleCart, settleChrome, settlePage, type SettleState } from "./settle.ts";
+import { addToCartReady, blankCoversInView, dismissSkeletonSuggestion, pauseHero, settleAddToCart, settleCart, settleChrome, settlePage, type SettleState } from "./settle.ts";
 import { isTimeLimitStop, isTransientModelError } from "./llm.ts";
 import { actionKey, alternatingRejection, pageFingerprint, repeatRejection, type TriedAction } from "./progress.ts";
 import { isSearchField, isSearchSubmit, pickSuggestion, suggestionRows, type SuggestionCandidate } from "./suggestions.ts";
@@ -203,7 +203,7 @@ export async function runUseCaseJourney(opts: {
   let productStuck = false;
   const pageText = (snap: { title: string; bodyText: string; productDetails: string } | null) =>
     snap ? `${snap.title}\n${snap.bodyText}\n${snap.productDetails}` : "";
-  const capture = async (label: string, force = false): Promise<string | null> => {
+  const capture = async (label: string, force = false, requireGoToCart = false): Promise<string | null> => {
     if (!force && shots >= MAX_SHOTS) return null;
     loadFailure = "";
     productStuck = false;
@@ -231,7 +231,9 @@ export async function runUseCaseJourney(opts: {
     if (/^Landed for /.test(label) && !lastSettle.imagesReady) return null;
     await dismissSkeletonSuggestion(page).catch(() => {});
     if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
-    lastShotSettled = await settleChrome(page).catch(() => true);
+    const chromeSettled = await settleChrome(page).catch(() => true);
+    const cartSettled = requireGoToCart ? await addToCartReady(page).catch(() => false) : true;
+    lastShotSettled = chromeSettled && cartSettled;
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -433,10 +435,10 @@ export async function runUseCaseJourney(opts: {
         })
         .catch(() => false);
       if (!clicked) return "missing";
-      await settleAddToCart(page).catch(() => {});
+      await settleAddToCart(page).catch(() => false);
       const signal = await waitForAdd();
       if (signal !== "none") sawAddToast = true;
-      const addedShot = await capture(`${opts.useCase.id} Add To Cart`, true);
+      const addedShot = await capture(`${opts.useCase.id} Add To Cart`, true, true);
       push({
         action: "click",
         target: "Add To Cart",
@@ -780,12 +782,11 @@ export async function runUseCaseJourney(opts: {
         }
         const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
         page = performed.page;
-        let buttonSpinning = false;
-        if (action.type === "click" && /\badd to cart\b/i.test(performed.label)) {
-          await settleAddToCart(page).catch(() => {});
+        const awaitingCartButton = action.type === "click" && /\badd to cart\b/i.test(performed.label);
+        if (awaitingCartButton) {
+          await settleAddToCart(page).catch(() => false);
           const signal = await waitForAdd();
           if (signal !== "none") sawAddToast = true;
-          buttonSpinning = await addToCartSpinning(page).catch(() => false);
         }
         if (action.type === "click" && /\b(shopping cart|go to cart|view cart)\b/i.test(performed.label) && !/add to cart/i.test(performed.label)) {
           if (!/\/cart\b/i.test(page.url())) {
@@ -805,11 +806,9 @@ export async function runUseCaseJourney(opts: {
         }
         if (!performed.skipped) actionsDone += 1;
         const problem = performed.problem || performed.skipped;
-        const shot = buttonSpinning
-          ? null
-          : performed.meaningful || problem || performed.hardStop || performed.blocked
-            ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem))
-            : null;
+        const shot = performed.meaningful || problem || performed.hardStop || performed.blocked
+          ? await capture(`${opts.useCase.id} ${performed.label}`, Boolean(performed.hardStop || performed.blocked || performed.problem), awaitingCartButton)
+          : null;
         const agentIssue = isAgentProblem(problem);
         if (performed.skipped || (agentIssue && !performed.meaningful)) {
           remember(performed.label, performed.skipped || performed.problem || "skipped");
@@ -861,7 +860,7 @@ export async function runUseCaseJourney(opts: {
             opts.persona.primary_goal = `Find and add ${book} to the cart.`;
             const copy = personaForBook(opts.persona.label, opts.persona.context, book);
             opts.persona.label = copy.label;
-            opts.persona.context = copy.context;
+            opts.persona.context = fitPersonaContext(opts.persona.name, copy.context, book);
           }
           opts.useCase.title = updated.title;
           opts.useCase.scenario = updated.scenario || opts.useCase.scenario;

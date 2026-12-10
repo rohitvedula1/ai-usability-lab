@@ -37,6 +37,7 @@ import {
   cartSignal,
   changedSearch,
   cleanStepNote,
+  groundStrength,
   applyPlaceholderCovers,
   composeVisibleCard,
   dedupeCoverImages,
@@ -1285,6 +1286,16 @@ test("cover probes and confirmation waits stay short", () => {
   assert.equal(isSectionHeading("BW Top Books"), true);
   assert.equal(isSectionHeading("Now Trending"), true);
   assert.equal(isSectionHeading("Atomic Habits"), false);
+});
+
+test("a guest-cart strength does not claim checkout the screenshot did not show", () => {
+  const grounded = groundStrength(
+    { title: "Guest Cart Access", detail: "Users can add items to the cart and proceed without being forced to log in immediately.", screenshot_id: "S6" },
+    { url: "https://www.bookswagon.com/cart", label: "Go to Cart" },
+  );
+  assert.equal(grounded.detail, "A guest can add an item to the cart without logging in.");
+  assert.equal(grounded.title, "Guest Cart Access");
+  assert.doesNotMatch(grounded.detail, /proceed|checkout/i);
 });
 
 test("gemini schema for discovery is an object and has no $schema wrapper", () => {

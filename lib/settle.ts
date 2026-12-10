@@ -155,26 +155,46 @@ export async function blankCoversInView(page: Page): Promise<number> {
     .catch(() => 0);
 }
 
-/** The Add To Cart control is still showing its own spinner. */
-export async function addToCartSpinning(page: Page): Promise<boolean> {
+/** Add To Cart is still busy, or the button has not yet become Go to Cart. */
+export async function addToCartControl(page: Page): Promise<{ busy: boolean; goToCart: boolean }> {
   return page
     .evaluate(() => {
       const visible = (el: Element) => {
         const style = getComputedStyle(el);
-        if (style.display === "none" || style.visibility === "hidden") return false;
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.05) return false;
         const rect = (el as HTMLElement).getBoundingClientRect();
-        return rect.width > 8 && rect.height > 8;
+        return rect.width > 8 && rect.height > 8 && rect.bottom > 0 && rect.top < window.innerHeight;
       };
-      for (const button of Array.from(document.querySelectorAll("button, [role='button']"))) {
-        const name = `${button.textContent || ""} ${button.getAttribute("aria-label") || ""}`;
-        if (!/add to cart/i.test(name) && button.getAttribute("aria-busy") !== "true") continue;
-        if (!/add to cart/i.test(name)) continue;
-        if (button.getAttribute("aria-busy") === "true") return true;
-        if (Array.from(button.querySelectorAll("[class*='spinner' i], [class*='spin' i]")).some(visible)) return true;
+      const glyph = /[\u25CC\u25D0-\u25D5\u25E6\u27F3\u21BB\u23F3]/;
+      let busy = false;
+      let goToCart = false;
+      for (const button of Array.from(document.querySelectorAll("button, a, [role='button']"))) {
+        if (!visible(button)) continue;
+        const name = `${button.textContent || ""} ${button.getAttribute("aria-label") || ""}`.replace(/\s+/g, " ");
+        const disabled = (button as HTMLButtonElement).disabled || button.getAttribute("aria-disabled") === "true" || button.getAttribute("aria-busy") === "true";
+        const marked = /spinner|spin|loading|busy/i.test(typeof button.className === "string" ? button.className : "");
+        const childSpin = Boolean(button.querySelector("[class*='spinner' i], [class*='spin' i], [class*='loading' i]"));
+        const spinning = disabled || marked || glyph.test(name) || childSpin;
+        if (/go to cart/i.test(name) && !/add to cart/i.test(name)) {
+          if (!disabled && !glyph.test(name)) goToCart = true;
+          continue;
+        }
+        if (/add to cart/i.test(name) && spinning) busy = true;
       }
-      return false;
+      return { busy, goToCart };
     })
-    .catch(() => false);
+    .catch(() => ({ busy: false, goToCart: false }));
+}
+
+/** The Add To Cart control is still showing a spinner, or it is disabled while the add is in progress. */
+export async function addToCartSpinning(page: Page): Promise<boolean> {
+  return (await addToCartControl(page)).busy;
+}
+
+/** The button has switched to Go to Cart and is not spinning or disabled. */
+export async function addToCartReady(page: Page): Promise<boolean> {
+  const state = await addToCartControl(page);
+  return state.goToCart && !state.busy;
 }
 
 async function chromeBusy(page: Page): Promise<boolean> {
@@ -219,14 +239,16 @@ export async function settleChrome(page: Page, maxMs = 4_000): Promise<boolean> 
   return waitForQuiet(page, scrollMs);
 }
 
-export async function settleAddToCart(page: Page, maxMs = 6_000): Promise<void> {
+/** Wait until Add To Cart has become Go to Cart. Returns false if the button is still busy or unchanged. */
+export async function settleAddToCart(page: Page, maxMs = 6_000): Promise<boolean> {
   const started = Date.now();
   while (Date.now() - started < maxMs) {
-    if (!(await addToCartSpinning(page))) return;
+    if (await addToCartReady(page)) return true;
     const remaining = maxMs - (Date.now() - started);
     if (remaining <= 0) break;
     await page.waitForTimeout(Math.min(300, remaining));
   }
+  return false;
 }
 
 /** Wait out a cart drawer spinner so the screenshot shows the item, not the spin. */

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { readProductDetails, watchProductPayloads } from "../lib/browser.ts";
 import { foreignEdition, languageFromEmbedded } from "../lib/evidence.ts";
-import { settleCart, settlePage } from "../lib/settle.ts";
+import { addToCartReady, addToCartSpinning, settleAddToCart, settleCart, settlePage } from "../lib/settle.ts";
 
 test("a skeleton screen is not captured as the result once listings render", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -59,6 +59,42 @@ test("a product url with no add-to-cart control stays unsettled", async () => {
     assert.equal(state.stillLoading, true);
     const text = await page.locator("body").innerText();
     assert.equal(/add to cart/i.test(text), false);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("an Add To Cart button with a spinner is not settled until it says Go to Cart", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<!doctype html><body>
+      <button id="add" disabled style="width:180px;height:44px">\u25CC Add To Cart</button>
+      <p>Added to cart successfully!</p>
+      <script>
+        setTimeout(() => {
+          const button = document.getElementById("add");
+          button.disabled = false;
+          button.textContent = "Go to Cart";
+        }, 700);
+      </script>
+    </body>`);
+    assert.equal(await addToCartSpinning(page), true);
+    assert.equal(await addToCartReady(page), false);
+    const started = Date.now();
+    const ready = await settleAddToCart(page, 3_000);
+    const elapsed = Date.now() - started;
+    assert.equal(ready, true);
+    assert.equal(await addToCartReady(page), true);
+    assert.match(await page.locator("#add").innerText(), /Go to Cart/);
+    assert.ok(elapsed >= 500, `settled while the button was still spinning (${elapsed}ms)`);
+    await page.setContent(`<!doctype html><body>
+      <button disabled style="width:180px;height:44px">\u25CC Add To Cart</button>
+      <p>Added to cart successfully!</p>
+    </body>`);
+    const stuck = await settleAddToCart(page, 600);
+    assert.equal(stuck, false);
+    assert.equal(await addToCartSpinning(page), true);
   } finally {
     await browser.close();
   }
