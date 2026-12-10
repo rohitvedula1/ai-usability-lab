@@ -750,6 +750,22 @@ function sameCoverTitle(card: string, name: string): boolean {
   return title.length > 2 && title === wanted;
 }
 
+/**
+ * One image per book. Several books can share notavailable.gif, so src alone is not an identity.
+ * The same book repeated in the DOM (same src, alt, and card) is still collapsed.
+ */
+export function dedupeCoverImages<T extends { src: string; alt?: string; card?: string }>(images: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const img of images) {
+    const key = `${img.src}\n${(img.alt || "").replace(/\s+/g, " ").trim()}\n${img.card || ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(img);
+  }
+  return kept;
+}
+
 /** Attach a probed placeholder to the card with that ISBN, or to the one card with that exact title. */
 export function applyPlaceholderCovers(cards: readonly string[], srcs: readonly string[], labels: readonly string[] = []): string[] {
   const names = labels.map((label) => label.replace(/^cover of\s+/i, "").replace(/\s+/g, " ").trim()).filter((name) => name.length > 3 && !/no image/i.test(name));

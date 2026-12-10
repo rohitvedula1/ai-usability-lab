@@ -39,6 +39,7 @@ import {
   cleanStepNote,
   applyPlaceholderCovers,
   composeVisibleCard,
+  dedupeCoverImages,
   coverBytesLookPlaceholder,
   coverSampleLooksMissing,
   greyTextPlaceholderSample,
@@ -1016,6 +1017,68 @@ test("the red B placeholder is not a pale real cover", () => {
   assert.equal(coverSampleLooksMissing(sample("pale-thinking-clearly")), false);
   assert.equal(coverSampleLooksMissing(sample("pale-same-as-ever")), false);
   assert.equal(bookTitleFromCard("The Art of Thinking Clearly: Rolf Dobelli 4.8 ₹354"), "The Art of Thinking Clearly");
+});
+
+test("two cards that share notavailable.gif stay separate when one is clipped", () => {
+  const src = "https://www.bookswagon.com/_next/image?url=https://images.bookswagon.com/productimages/mainimages/notavailable.gif&w=256&q=75";
+  const pale = "https://www.bookswagon.com/_next/image?url=https://www.bookswagon.com/api/cover/999/9780062219695.jpg&w=256&q=75";
+  const images = [
+    { alt: "Cover of Malgudi Days", src, card: "/book/malgudi-days/9788185986173", shown: 147 },
+    { alt: "Cover of Malgudi Days", src, card: "/book/malgudi-days/9788185986173", shown: 147 },
+    { alt: "Cover of Goodbye, Eri", src, card: "/book/goodbye-eri-tatsuki-fujimoto/9781974738939", shown: 50 },
+    { alt: "Cover of Some Title", src, card: "/book/some-title/9780000000001", shown: 80 },
+    { alt: "Cover of The Art of Thinking Clearly", src: pale, card: "/book/the-art-of-thinking-clearly/9780062219695", shown: 140 },
+  ];
+  const kept = dedupeCoverImages([...images].sort((a, b) => b.shown - a.shown));
+  const shared = kept.filter((img) => img.src === src);
+  assert.deepEqual(shared.map((img) => img.alt), ["Cover of Malgudi Days", "Cover of Some Title", "Cover of Goodbye, Eri"]);
+  assert.equal(kept.filter((img) => img.alt === "Cover of The Art of Thinking Clearly").length, 1);
+  const home = "https://www.bookswagon.com/";
+  const goodbye = composeVisibleCard({
+    heading: "Goodbye, Eri",
+    headingInView: true,
+    rating: "5.0",
+    ratingInView: true,
+    price: "₹859",
+    priceInView: true,
+    path: "/book/goodbye-eri-tatsuki-fujimoto/9781974738939",
+    alt: "Cover of Goodbye, Eri",
+  });
+  const malgudi = composeVisibleCard({
+    heading: "Malgudi Days",
+    headingInView: true,
+    rating: "4.8",
+    ratingInView: true,
+    price: "₹204",
+    priceInView: true,
+    path: "/book/malgudi-days/9788185986173",
+    alt: "Cover of Malgudi Days",
+  });
+  const paleCard = composeVisibleCard({
+    heading: "The Art of Thinking Clearly",
+    headingInView: true,
+    rating: "4.8",
+    ratingInView: true,
+    price: "₹354",
+    priceInView: true,
+    path: "/book/the-art-of-thinking-clearly/9780062219695",
+    alt: "Cover of The Art of Thinking Clearly",
+  });
+  const belowFold = composeVisibleCard({
+    heading: "Some Title",
+    headingInView: false,
+    rating: "",
+    ratingInView: false,
+    price: "₹311",
+    priceInView: false,
+    path: "/book/some-title/9780000000001",
+    alt: "Cover of Some Title",
+  });
+  const cards = applyPlaceholderCovers([goodbye, malgudi, paleCard, belowFold], [src], shared.map((img) => img.alt));
+  const issue = resultPageIssues("", cards, "", home).find((item) => item.title === "Homepage cards have no cover");
+  assert.match(issue?.observation || "", /Goodbye/);
+  assert.match(issue?.observation || "", /Malgudi Days/);
+  assert.doesNotMatch(issue?.observation || "", /Some Title|Thinking Clearly/);
 });
 
 test("a grey No Image wordmark on a partly clipped card is still named", () => {

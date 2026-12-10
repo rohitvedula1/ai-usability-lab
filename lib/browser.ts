@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
-import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, applyPlaceholderCovers, cardNeedsLanguage, coverBytesLookPlaceholder, coverPlaceholder, coverProbePlan, coverSampleLooksMissing, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
+import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, applyPlaceholderCovers, cardNeedsLanguage, coverBytesLookPlaceholder, coverPlaceholder, coverProbePlan, coverSampleLooksMissing, dedupeCoverImages, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
 import { sameSite } from "./site.ts";
 
@@ -424,6 +424,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       const shown = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
       const inView = shown >= 16 && rect.width > 24 && rect.left < window.innerWidth && rect.right > 0;
       const role = !productPage ? "card" : rect.height >= 120 && rect.top + rect.height / 2 < moreTop ? "main" : "related";
+      const link = img.closest("a");
       return {
         alt: clean(img.getAttribute("alt") || img.getAttribute("aria-label") || img.getAttribute("title")),
         src: (() => {
@@ -438,6 +439,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
         shown,
         broken: img.complete && img.naturalWidth === 0,
         role,
+        card: link instanceof HTMLAnchorElement ? link.pathname : "",
       };
     });
     const imageAlts = imageNodes
@@ -446,10 +448,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       .map((img) => img.alt)
       .slice(0, 80);
     const coverImages = imageNodes
-      .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\//i.test(img.src)))
-      .sort((a, b) => b.shown - a.shown)
-      .filter((img, index, all) => all.findIndex((other) => other.src === img.src) === index)
-      .slice(0, 40);
+      .filter((img) => img.inView && img.src && (/^cover of\b/i.test(img.alt) || /\/api\/cover\/|\/cover\/|notavailable/i.test(img.src)))
+      .sort((a, b) => b.shown - a.shown);
     const fullyIn = (rect: DOMRect) => rect.top >= -1 && rect.left >= -1 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && rect.width > 8 && rect.height > 8;
     const visibleCards: string[] = [];
     let visiblePlaceholder = false;
@@ -538,7 +538,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       coverImages,
     };
   });
-  const covers = await placeholderCoverLabels(page, data.coverImages);
+  const covers = await placeholderCoverLabels(page, dedupeCoverImages(data.coverImages).slice(0, 40));
   const visibleCards = applyPlaceholderCovers(await annotateIsbnLanguages(page, data.visibleCards), covers.srcs, [...covers.main, ...covers.related]);
   const { coverImages: _covers, visibleCards: _cards, ...rest } = data;
   return { url: page.url(), ...rest, visibleCards, placeholderCovers: covers.main, relatedPlaceholders: covers.related };
