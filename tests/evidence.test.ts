@@ -940,9 +940,8 @@ test("homepage placeholder covers name the books", () => {
   ];
   const issue = resultPageIssues("", cards, "", home).find((item) => /no cover|No Image/i.test(`${item.title} ${item.observation}`));
   assert.equal(issue?.title, "Homepage cards have no cover");
-  assert.match(issue?.observation || "", /Goodbye/);
-  assert.match(issue?.observation || "", /Malgudi Days/);
-  assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
+  assert.match(issue?.observation || "", /Goodbye, Eri and Malgudi Days/);
+  assert.doesNotMatch(issue?.observation || "", /Tatsuki|Fujimoto|Monte Cristo/);
 });
 
 test("cards below the screenshot are not named", () => {
@@ -1005,6 +1004,24 @@ test("cards below the screenshot are not named", () => {
   assert.doesNotMatch(zeroes?.observation || "", /Workbook|Punjabi|Malayalam/);
   assert.match(language?.observation || "", /Cover pictures can show other scripts that are not named here/);
   assert.doesNotMatch(language?.observation || "", /Page text shows|Malayalam|Punjabi/);
+});
+
+test("a title keeps a comma that belongs to it", () => {
+  assert.equal(bookTitleFromCard("Goodbye, Eri Tatsuki Fujimoto 5.0 ₹859"), "Goodbye, Eri");
+  assert.equal(bookTitleFromCard("Goodbye, Eri 5.0 ₹859 [[/book/goodbye-eri-tatsuki-fujimoto/9781974738939 Goodbye, Eri Cover of Goodbye, Eri]]"), "Goodbye, Eri");
+  assert.equal(bookTitleFromCard("Atomic Habits Clear, James 0.0 ₹922"), "Atomic Habits");
+  assert.equal(bookTitleFromCard("Atomic HabitsClear, James0.0₹2319"), "Atomic Habits");
+  const home = "https://www.bookswagon.com/";
+  const issue = resultPageIssues(
+    "",
+    [
+      "Goodbye, Eri 5.0 ₹859 No Image Available [[/book/goodbye-eri-tatsuki-fujimoto/9781974738939 Goodbye, Eri Cover of Goodbye, Eri]]",
+      "Malgudi Days 4.8 ₹204 No Image Available",
+    ],
+    "",
+    home,
+  ).find((item) => item.title === "Homepage cards have no cover");
+  assert.equal(issue?.observation, "Goodbye, Eri and Malgudi Days on the homepage show “No Image Available”.");
 });
 
 test("the red B placeholder is not a pale real cover", () => {
@@ -1076,8 +1093,7 @@ test("two cards that share notavailable.gif stay separate when one is clipped", 
   });
   const cards = applyPlaceholderCovers([goodbye, malgudi, paleCard, belowFold], [src], shared.map((img) => img.alt));
   const issue = resultPageIssues("", cards, "", home).find((item) => item.title === "Homepage cards have no cover");
-  assert.match(issue?.observation || "", /Goodbye/);
-  assert.match(issue?.observation || "", /Malgudi Days/);
+  assert.match(issue?.observation || "", /Goodbye, Eri and Malgudi Days/);
   assert.doesNotMatch(issue?.observation || "", /Some Title|Thinking Clearly/);
 });
 
@@ -1115,8 +1131,7 @@ test("a grey No Image wordmark on a partly clipped card is still named", () => {
   );
   const belowFold = "[[/book/some-title/9780000000001 Cover of Some Title]]";
   const issue = resultPageIssues("", [...cards, `${belowFold} No Image Available`], "", home).find((item) => item.title === "Homepage cards have no cover");
-  assert.match(issue?.observation || "", /Goodbye/);
-  assert.match(issue?.observation || "", /Malgudi Days/);
+  assert.match(issue?.observation || "", /Goodbye, Eri and Malgudi Days/);
   assert.doesNotMatch(issue?.observation || "", /Some Title/);
 });
 
@@ -1200,7 +1215,7 @@ test("homepage landing cards pick up probed placeholder covers", () => {
   );
   const issue = resultPageIssues("", cards, "", home).find((item) => /no cover|No Image/i.test(`${item.title} ${item.observation}`));
   assert.equal(issue?.title, "Homepage cards have no cover");
-  assert.match(issue?.observation || "", /Goodbye/);
+  assert.match(issue?.observation || "", /Goodbye, Eri/);
   assert.match(issue?.observation || "", /Malgudi/);
   assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
   assert.equal(coverBytesLookPlaceholder({ contentType: "image/gif", length: 0 }), true);

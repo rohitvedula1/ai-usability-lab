@@ -475,18 +475,34 @@ function pathSuggestsOtherLanguage(card: string): boolean {
   return LANGUAGE_NAMES.some((lang) => segments.some((segment) => segment === lang.toLowerCase() || segment === `${lang.toLowerCase()}${lang.toLowerCase()}`));
 }
 
+/** The heading stored with the card, when that same heading is what the screenshot shows. */
+function displayedHeading(card: string): string | null {
+  const meta = (card.match(/\[\[([\s\S]*?)\]\]/) || [])[1] || "";
+  if (!meta) return null;
+  const body = meta.replace(/^\s*(?:https?:\/\/\S+|\/\S+)/, "").trim();
+  const heading = body.replace(/\s+\b(?:cover of|no image available)\b[\s\S]*$/i, "").trim();
+  if (heading.length < 3 || /^cover of\b/i.test(heading)) return null;
+  const visible = card.replace(/\s*\[\[[\s\S]*$/, "").replace(/\s+/g, " ").trim();
+  if (!visible.toLowerCase().startsWith(heading.toLowerCase())) return null;
+  const rest = visible.slice(heading.length);
+  if (rest && !/^\s*(?:\d\.\d|[₹$€£]|Rs\.?|US\$|No Image\b)/i.test(rest)) return null;
+  return heading.replace(/[:;]+$/g, "").trim();
+}
+
 /** Problems on result cards only. A language filter or nav link is not a card. */
 export function bookTitleFromCard(card: string): string | null {
+  const shown = displayedHeading(card);
+  if (shown) return shown.slice(0, 70);
   let cleaned = card
     .replace(/\s*\[\[[\s\S]*$/, "")
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/\/book\/\S+/gi, "")
     .replace(/\bcover of\b[\s\S]*$/i, "")
+    .replace(/\bno image available\b/gi, "")
     .replace(/\d+%\s*off/gi, "")
     .replace(/([A-Za-z])(\d\.\d)/g, "$1 $2")
     .replace(/\)(?=[A-Za-z])/g, ") ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/,/g, " ")
     .replace(/(?:[₹$€£]\s?|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/gi, "")
     .replace(/\b\d\.\d\b/g, "")
     .replace(/\s+/g, " ")
@@ -499,13 +515,15 @@ export function bookTitleFromCard(card: string): string | null {
       break;
     }
   }
-  const words = cleaned.split(" ");
+  const words = cleaned.split(" ").filter(Boolean);
   if (words.length >= 5 && /^[A-Z]\.$/.test(words[words.length - 3] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "")) {
     cleaned = words.slice(0, -3).join(" ");
+  } else if (words.length >= 3 && /^[A-Z][a-z]+,$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "")) {
+    cleaned = words.slice(0, -2).join(" ");
   } else if (words.length >= 4 && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "") && !/^(of|the|a|an|and)$/i.test(words[words.length - 3] || "")) {
     cleaned = words.slice(0, -2).join(" ");
   }
-  const cut = (cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "").replace(/[:;,.]+$/g, "").trim();
+  const cut = (cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "").replace(/[:;]+$/g, "").trim();
   if (cut.length < 3) return null;
   return cut.slice(0, 70);
 }
