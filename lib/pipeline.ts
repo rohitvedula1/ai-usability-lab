@@ -19,7 +19,7 @@ import {
 import { runUseCaseJourney, type JourneyDriver, type JourneyOutcome } from "./journey.ts";
 import { blankCoversInView, pauseHero, settlePage } from "./settle.ts";
 import { createModelStack, estimateCost, isTransientFetchError, isTransientModelError, priceNote, type CallUsage, type ImageInput, type ModelStack } from "./llm.ts";
-import { adjustedConfidence, adjustedCoverSeverity, cleanPersonaEvidence, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
+import { adjustedConfidence, adjustedCoverSeverity, bookTitleFromCard, cleanPersonaEvidence, dedupeFindings, identicalShot, isAgentLimitation, isAgentSideFinding, isGenericFinding, isInternalLimitNote, isLoginPrompt, issueRecommendation, isTransientLoadingFinding, isTransientLoadingLimitation, matchingShot, mergeHomepageCoverFindings, normalizeModelFinding, PLACEHOLDERS_REMAINED, reportSurface, resultPageIssues } from "./evidence.ts";
 import { alignPersonaWithTasks, prepareUseCases } from "./goals.ts";
 import { findingContradictsScreenshot } from "./suggestions.ts";
 import { enforcePersonaUseCaseLimits } from "./limits.ts";
@@ -231,6 +231,7 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           maxReplans: limits.maxReplans(),
           deadline,
           onScreenshot: (jpeg, label, url) => addShot(jpeg, label, url),
+          reuseHomepageShot: landingShots[0]?.id || null,
           onRetitle: (previous, next) => {
             if (!previous || previous === next) return;
             for (const shot of screenshots) shot.label = shot.label.split(previous).join(next);
@@ -273,6 +274,10 @@ export async function runStudy(rec: RunRecord, options: StudyOptions = {}): Prom
           });
         }
       }
+      const coverNames = landingShots.flatMap((shot) => shot.cards.filter((card) => /no image available/i.test(card)).map(bookTitleFromCard).filter((title): title is string => Boolean(title)));
+      const merged = mergeHomepageCoverFindings(measured, coverNames);
+      measured.length = 0;
+      measured.push(...merged);
     }
     let evaluation: EvaluationOutput = { use_case_results: [], strengths: [], findings: [], limitations: [] };
     let evaluationError = "";

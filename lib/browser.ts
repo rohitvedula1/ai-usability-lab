@@ -469,21 +469,28 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       const imageVisible = Boolean(imageBox && imageShown >= 16 && imageBox.left < window.innerWidth && imageBox.right > 0);
       const headingBox = heading?.getBoundingClientRect();
       if (!imageVisible && !(headingBox && fullyIn(headingBox))) continue;
-      const text = clean(link.innerText);
       const priceEl = link.querySelector("[class*='price' i]");
       const priceBox = priceEl?.getBoundingClientRect();
-      const price = priceBox && fullyIn(priceBox) ? clean(priceEl?.textContent || "") : (text.match(/(?:[₹$€£]|\bRs\.?\s?|\bUS\$\s?)[\d,.]+/) || [])[0] || "";
+      const price = priceBox && fullyIn(priceBox) ? clean(priceEl?.textContent || "") : "";
       if (!price && !imageVisible) continue;
-      const headingText = heading instanceof HTMLElement ? paintedText(heading) : "";
+      const headingVisible = Boolean(headingBox && fullyIn(headingBox));
+      const headingText = heading instanceof HTMLElement && headingVisible ? paintedText(heading) : "";
       const ratingEl = link.querySelector("[aria-label*='rating' i], [class*='rating' i]");
       const ratingBox = ratingEl?.getBoundingClientRect();
       const rating = ratingBox && fullyIn(ratingBox) ? ((ratingEl?.getAttribute("aria-label") || ratingEl?.textContent || "").match(/\d\.\d/) || [])[0] || "" : "";
       const path = link.pathname;
-      const missingWords = /no image available/i.test(`${text} ${image?.getAttribute("alt") || ""}`) ? "No Image Available" : "";
-      const card = clean(`${headingText || text} ${rating} ${price} ${missingWords} [[${path} ${heading?.getAttribute("title") || ""} ${image?.getAttribute("alt") || ""}]]`);
+      const missingNode = Array.from(link.querySelectorAll("*")).find((node) => /^no image( available)?$/i.test((node.textContent || "").replace(/\s+/g, " ").trim()));
+      const missingBox = missingNode?.getBoundingClientRect();
+      const missingWords = missingBox && fullyIn(missingBox) ? "No Image Available" : "";
+      const card = clean(`${headingText} ${rating} ${price} ${missingWords} [[${path} ${heading?.getAttribute("title") || ""} ${image?.getAttribute("alt") || ""}]]`);
       if (visibleCards.includes(card)) continue;
       visibleCards.push(card);
-      if (visibleCards.length >= 24) break;
+    }
+    if (visibleCards.length > 40) {
+      const readable = visibleCards.filter((card) => card.replace(/\s*\[\[[\s\S]*$/, "").trim().length > 2);
+      const hidden = visibleCards.filter((card) => !readable.includes(card));
+      visibleCards.length = 0;
+      visibleCards.push(...readable.slice(0, 40), ...hidden.slice(0, Math.max(0, 40 - Math.min(40, readable.length))));
     }
     const isbn = (location.pathname.match(/97[89]\d{10}/) || [])[0] || "";
     const payload = Array.from(document.scripts)
@@ -531,7 +538,7 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
     };
   });
   const covers = await placeholderCoverLabels(page, data.coverImages);
-  const visibleCards = applyPlaceholderCovers(await annotateIsbnLanguages(page, data.visibleCards), covers.srcs);
+  const visibleCards = applyPlaceholderCovers(await annotateIsbnLanguages(page, data.visibleCards), covers.srcs, [...covers.main, ...covers.related]);
   const { coverImages: _covers, visibleCards: _cards, ...rest } = data;
   return { url: page.url(), ...rest, visibleCards, placeholderCovers: covers.main, relatedPlaceholders: covers.related };
 }

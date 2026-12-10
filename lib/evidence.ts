@@ -441,6 +441,9 @@ function isResultCard(name: string, query: string): boolean {
   if (trimmed.length < 8) return false;
   if (/^(languages?|filters?|sort(?:\s+by)?|navigation|menu|categories)\b/i.test(trimmed)) return false;
   if (/[₹$€£]\s?\d|\bRs\.?\s?\d/i.test(trimmed)) return true;
+  const wanted = query.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (wanted.length >= 6 && slug.includes(wanted) && /\/book\/|\[\[/.test(trimmed)) return true;
   return Boolean(query) && trimmed.toLowerCase().includes(query.toLowerCase()) && (isOtherLanguage(trimmed) || /no image available/i.test(trimmed));
 }
 
@@ -672,13 +675,37 @@ export function coverBytesLookPlaceholder(file: { contentType?: string; length?:
   return file.sha256 === PLACEHOLDER_COVER_SHA256;
 }
 
-/** Attach a probed placeholder file to the card that uses its ISBN. */
-export function applyPlaceholderCovers(cards: readonly string[], srcs: readonly string[]): string[] {
+/** Attach a probed placeholder to the card with that ISBN or the same cover title. */
+export function applyPlaceholderCovers(cards: readonly string[], srcs: readonly string[], labels: readonly string[] = []): string[] {
+  const names = labels.map((label) => label.replace(/^cover of\s+/i, "").replace(/\s+/g, " ").trim()).filter((name) => name.length > 3 && !/no image/i.test(name));
   return cards.map((card) => {
+    if (/no image available/i.test(card)) return card;
     const isbn = (card.match(/97[89]\d{10}/) || [])[0] || "";
-    if (!isbn || /no image available/i.test(card)) return card;
-    return srcs.some((src) => src.includes(isbn)) ? `${card} No Image Available` : card;
+    const bySrc = Boolean(isbn) && srcs.some((src) => src.includes(isbn));
+    const byName = names.some((name) => card.toLowerCase().includes(name.toLowerCase()));
+    return bySrc || byName ? `${card} No Image Available` : card;
   });
+}
+
+/**
+ * The part of a result card that was inside the screenshot.
+ * Title, rating, and price that sit below the fold stay in the link, not in the visible text.
+ */
+export function composeVisibleCard(parts: {
+  heading: string;
+  headingInView: boolean;
+  rating: string;
+  ratingInView: boolean;
+  price: string;
+  priceInView: boolean;
+  path: string;
+  alt: string;
+  titleAttr?: string;
+}): string {
+  const heading = parts.headingInView ? parts.heading.trim() : "";
+  const rating = parts.ratingInView ? parts.rating.trim() : "";
+  const price = parts.priceInView ? parts.price.trim() : "";
+  return `${heading} ${rating} ${price} [[${parts.path} ${parts.titleAttr || ""} ${parts.alt}]]`.replace(/\s+/g, " ").trim();
 }
 
 /** A homepage block such as "BW Top Books" or "Now Trending", not a book. */
@@ -1024,12 +1051,31 @@ export function placeIssues(steps: IssueStep[], index: number, issues: readonly 
   }
 }
 
-/** Homepage missing covers are cosmetic. A missing result cover is minor. */
+/** A missing cover, on the homepage or the results page, is minor. */
 export function adjustedCoverSeverity(finding: { title: string; observation: string; severity: number }): number {
   const blob = `${finding.title} ${finding.observation}`;
   if (!/no image available|missing .{0,40}(cover|image)|cover images/i.test(blob)) return finding.severity;
-  if (/homepage|featured/i.test(blob)) return Math.min(finding.severity, 1);
   return Math.min(finding.severity, 2);
+}
+
+/** The homepage missing-cover sentence. One book uses "shows"; several use "show". */
+export function homepageCoverObservation(names: readonly string[]): string {
+  const unique = [...new Set(names.map((name) => name.trim()).filter((name) => name.length > 2))];
+  if (!unique.length) return "A book card on the homepage shows “No Image Available”.";
+  const verb = unique.length > 1 ? "show" : "shows";
+  return `${joinAnd(unique)} on the homepage ${verb} “No Image Available”.`;
+}
+
+/** One homepage missing-cover finding. Names come from the cards whose titles were inside a landing shot. */
+export function mergeHomepageCoverFindings<T extends { title: string; observation: string; severity: number; screenshot_id?: string }>(findings: T[], names: readonly string[] = []): T[] {
+  const covers = findings.filter((finding) => finding.title === "Homepage cards have no cover");
+  if (covers.length <= 1 && !names.length) return findings.map((finding) => finding.title === "Homepage cards have no cover" ? { ...finding, severity: 2 } : finding);
+  if (!covers.length) return findings;
+  const named = [...covers].reverse().find((finding) => / on the homepage shows? /.test(finding.observation) && !/^A book card /.test(finding.observation));
+  const shot = named || covers[covers.length - 1];
+  const observation = names.length ? homepageCoverObservation(names) : (named || shot).observation;
+  const merged = { ...shot, observation, severity: 2, title: "Homepage cards have no cover" as const };
+  return [...findings.filter((finding) => finding.title !== "Homepage cards have no cover"), merged as T];
 }
 
 /** @deprecated body-text helper kept for callers that pass a page blob. Prefer card titles. */

@@ -172,6 +172,8 @@ export async function runUseCaseJourney(opts: {
   deadline: number;
   onScreenshot: (jpeg: Buffer, label: string, url: string) => Promise<string>;
   onRetitle?: (previous: string, next: string) => void;
+  /** First-screen homepage shot already taken for the report. Reused instead of shooting the same view again. */
+  reuseHomepageShot?: string | null;
 }): Promise<JourneyOutcome> {
   const safe = await newSafeContext(opts.browser, opts.pinnedHost);
   let page = await safe.context.newPage();
@@ -245,7 +247,9 @@ export async function runUseCaseJourney(opts: {
     const dismissed = await dismissOverlays(page);
     let snap = await snapshotPage(page);
     const klass = classifyPage(opened.status, snap.title, snap.bodyText);
-    const landingShot = await capture(`Landed for ${opts.useCase.id}: ${opts.useCase.title}`, true);
+    const landingShot = opts.reuseHomepageShot && isHomepage(opts.startUrl)
+      ? opts.reuseHomepageShot
+      : await capture(`Landed for ${opts.useCase.id}: ${opts.useCase.title}`, true);
     push({
       action: "open",
       target: opts.startUrl,
@@ -428,6 +432,16 @@ export async function runUseCaseJourney(opts: {
       await settleAddToCart(page).catch(() => {});
       const signal = await waitForAdd();
       if (signal !== "none") sawAddToast = true;
+      const addedShot = await capture(`${opts.useCase.id} Add To Cart`, true);
+      push({
+        action: "click",
+        target: "Add To Cart",
+        note: "Clicked Add to Cart.",
+        url: page.url(),
+        screenshotId: addedShot,
+        problem: null,
+        agentIssue: false,
+      });
       const opened = await openCart();
       return opened ? "added" : "failed";
     };
@@ -529,6 +543,14 @@ export async function runUseCaseJourney(opts: {
         }
         if (!editionOnPage) {
           triedAdd = true;
+          if (steps.some((step) => /clicked add to cart/i.test(step.note))) {
+            const opened = await openCart();
+            remember("add to cart", opened ? "added" : "failed");
+            if (opened) break;
+            notes = unfinishedCartNote(snap.productTitle || searchedFor, "not-opened");
+            status = "partial";
+            break;
+          }
           const added = await clickAddAndOpenCart();
           remember("add to cart", added);
           if (added === "added") break;

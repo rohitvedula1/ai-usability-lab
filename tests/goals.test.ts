@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney } from "../lib/goals.ts";
+import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, prepareUseCases, shopScenario, shopStartState, siteJourney, withoutContradictoryArrival } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -272,4 +272,8 @@ test("persona text follows the cart task and the books on the landing page", () 
   assert.match(persona.context, /The Psychology of Money/);
   assert.doesNotMatch(persona.context, /Atomic Habits/);
   assert.equal(persona.evidence.length, 0);
+  assert.equal(
+    withoutContradictoryArrival("Aarav, a fiction reader in Delhi looking for popular bestsellers, lands from a search engine.", "At the top of the homepage, with no account."),
+    "Aarav, a fiction reader in Delhi looking for popular bestsellers.",
+  );
 });

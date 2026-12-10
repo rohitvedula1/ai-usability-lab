@@ -36,7 +36,9 @@ import {
   changedSearch,
   cleanStepNote,
   applyPlaceholderCovers,
+  composeVisibleCard,
   coverBytesLookPlaceholder,
+  mergeHomepageCoverFindings,
   coverPlaceholder,
   isMenuLabel,
   unrelatedResult,
@@ -477,7 +479,7 @@ test("autocomplete picks the typed city and search fields are recognized", () =>
   placeIssues([loading, settled], 1, midnightIssues);
   assert.equal(loading.resultIssues.some((issue) => /image/i.test(issue.title)), false);
   assert.ok(settled.resultIssues.some((issue) => /No Image Available/.test(issue.observation)));
-  assert.equal(adjustedCoverSeverity({ title: "Missing book cover images on homepage featured lists", observation: "Featured lists on the homepage have no covers.", severity: 3 }), 1);
+  assert.equal(adjustedCoverSeverity({ title: "Homepage cards have no cover", observation: "Goodbye, Eri on the homepage shows “No Image Available”.", severity: 2 }), 2);
   assert.equal(cartAdvanced("Search results", "Added to cart successfully! Go to Cart"), true);
   assert.equal(
     specificResultNote("Added to cart successfully! Go to Cart", "Atomic Habits", "Atomic Habits", "product", null, "https://www.bookswagon.com/book/atomic-habits-james-clear/9789390085255"),
@@ -931,6 +933,80 @@ test("homepage placeholder covers name the books", () => {
   assert.match(issue?.observation || "", /Goodbye/);
   assert.match(issue?.observation || "", /Malgudi Days/);
   assert.doesNotMatch(issue?.observation || "", /Monte Cristo/);
+});
+
+test("cards below the screenshot are not named", () => {
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const exp = composeVisibleCard({
+    heading: "Atomic Habits (EXP)",
+    headingInView: true,
+    rating: "0.0",
+    ratingInView: true,
+    price: "₹1490",
+    priceInView: true,
+    path: "/book/atomic-habits-exp-james-clear/9780593189641",
+    alt: "Cover of Atomic Habits (EXP)",
+  });
+  const visibleZero = composeVisibleCard({
+    heading: "Atomic Habits",
+    headingInView: true,
+    rating: "0.0",
+    ratingInView: true,
+    price: "₹922",
+    priceInView: true,
+    path: "/book/atomic-habits-na/9781847943910",
+    alt: "Cover of Atomic Habits",
+  });
+  const workbook = composeVisibleCard({
+    heading: "The Atomic Habits Workbook",
+    headingInView: false,
+    rating: "0.0",
+    ratingInView: false,
+    price: "₹450",
+    priceInView: false,
+    path: "/book/atomic-habits-workbook-james-clear/9781529981230",
+    alt: "Cover of The Atomic Habits Workbook",
+  });
+  const punjabi = composeVisibleCard({
+    heading: "Atomic Habits (Punjabi)",
+    headingInView: false,
+    rating: "0.0",
+    ratingInView: false,
+    price: "₹210",
+    priceInView: false,
+    path: "/book/atomic-habits-punjabi-james-clear/9789355436511",
+    alt: "Cover of Atomic Habits (Punjabi)",
+    titleAttr: "Atomic Habits (Punjabi)",
+  });
+  const malayalam = composeVisibleCard({
+    heading: "Atomic Habits (Malayalam)",
+    headingInView: false,
+    rating: "4.6",
+    ratingInView: false,
+    price: "₹300",
+    priceInView: false,
+    path: "/book/atomic-habits-malayalam-james-clear/9789391242664",
+    alt: "Cover of Atomic Habits (Malayalam)",
+  });
+  const issues = resultPageIssues("Atomic Habits", [exp, visibleZero, workbook, punjabi, malayalam], "", url);
+  const zeroes = issues.find((issue) => /0\.0/.test(issue.title));
+  const language = issues.find((issue) => /other-language/.test(issue.title));
+  assert.match(zeroes?.observation || "", /Atomic Habits \(EXP\)/);
+  assert.doesNotMatch(zeroes?.observation || "", /Workbook|Punjabi|Malayalam/);
+  assert.match(language?.observation || "", /Cover pictures can show other scripts that are not named here/);
+  assert.doesNotMatch(language?.observation || "", /Page text shows|Malayalam|Punjabi/);
+});
+
+test("duplicate homepage missing-cover findings become one severity-2 finding", () => {
+  const merged = mergeHomepageCoverFindings([
+    { title: "Homepage cards have no cover", observation: "A book card on the homepage shows “No Image Available”.", severity: 1, screenshot_id: "S1" },
+    { title: "Homepage cards have no cover", observation: "Goodbye, Eri and Malgudi Days on the homepage show “No Image Available”.", severity: 1, screenshot_id: "S2" },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].severity, 2);
+  assert.equal(merged[0].screenshot_id, "S2");
+  assert.match(merged[0].observation, /Goodbye, Eri/);
+  assert.match(merged[0].observation, /Malgudi Days/);
 });
 
 test("a results page names a language only from the painted title", () => {

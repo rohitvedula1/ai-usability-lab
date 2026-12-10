@@ -161,16 +161,31 @@ export function concreteShopSubject(subject: string, catalog: readonly string[] 
   return named || "a matching item";
 }
 
+/** "Lands from a search engine" disagrees with a task that starts at the top of the homepage. */
+export function withoutContradictoryArrival(label: string, startState: string): string {
+  if (!/homepage/i.test(startState)) return label;
+  return label
+    .replace(/,?\s*\blands? from (?:a |an )?(?:search engine|google|the web|a link)\b/gi, "")
+    .replace(/,?\s*\barriv(?:es|ing) (?:from|via) (?:a |an )?(?:search engine|google|the web)\b/gi, "")
+    .replace(/,?\s*\bcomes? from (?:a |an )?(?:search engine|google)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/,\s*$/g, "")
+    .replace(/\s+\./g, ".")
+    .trim();
+}
+
 /** Drop persona lines that name a book the landing page does not show, and point the goal at the cart task. */
-export function alignPersonaWithTasks<P extends { id: string; name: string; context: string; primary_goal: string; evidence: string[] }>(
+export function alignPersonaWithTasks<P extends { id: string; name: string; label?: string; context: string; primary_goal: string; evidence: string[] }>(
   persona: P,
-  useCases: readonly (GoalFields & { persona_id: string })[],
+  useCases: readonly (GoalFields & { persona_id: string; start_state?: string })[],
   catalog: readonly string[] = [],
 ): P {
+  const startState = useCases.find((useCase) => useCase.persona_id === persona.id)?.start_state || "";
+  const label = persona.label ? withoutContradictoryArrival(persona.label, startState) : persona.label;
   const shop = useCases.find((useCase) => useCase.persona_id === persona.id && kindOf(useCase) === "cart");
-  if (!shop) return persona;
+  if (!shop) return label === persona.label ? persona : { ...persona, label };
   const subject = goalSubject(shop);
-  if (!subject || /^a matching item$/i.test(subject) || subject.split(/\s+/).length < 2) return persona;
+  if (!subject || /^a matching item$/i.test(subject) || subject.split(/\s+/).length < 2) return label === persona.label ? persona : { ...persona, label };
   const visible = catalog.map((card) => bookTitleFromCard(card) || "").filter((title) => title.length > 2);
   const titlesIn = (text: string) => [...text.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,6})\b/g)].map((match) => match[1]);
   const allowed = (title: string) => {
@@ -184,7 +199,7 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; cont
   for (const title of titlesIn(context)) {
     if (!allowed(title)) context = context.split(title).join(subject);
   }
-  return { ...persona, primary_goal: `Find and add ${subject} to the cart.`, context, evidence };
+  return { ...persona, label, primary_goal: `Find and add ${subject} to the cart.`, context, evidence };
 }
 
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */
