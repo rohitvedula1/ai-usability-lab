@@ -27,6 +27,7 @@ import {
   openedEditionNote,
   resultPreference,
   unfinishedCartNote,
+  unsubmittedSearchNote,
   sameResultsStep,
   abandonsToHome,
   foreignEdition,
@@ -282,6 +283,7 @@ export async function runUseCaseJourney(opts: {
     const recentKeys: string[] = [];
     const deadLabels = new Set<string>();
     let holdSearch = false;
+    let blockedEnters = 0;
     let sawResults = resultsPageSeen(page.url(), snap.bodyText);
     const shopTask = taskKind(taskEvidence(opts.useCase)) === "cart";
     let returnedForEdition = false;
@@ -746,6 +748,20 @@ export async function runUseCaseJourney(opts: {
         if (rejection) {
           repeatSkips += 1;
           remember(action.type, rejection);
+          if (searchBlocked && searchedFor && !sawResults) {
+            blockedEnters += 1;
+            if (blockedEnters >= 2) {
+              holdSearch = false;
+              const opened = await submitTypedSearch();
+              if (!opened) {
+                notes = unsubmittedSearchNote(searchedFor);
+                status = "partial";
+                stopLoop = true;
+              }
+              replan = true;
+              break;
+            }
+          }
           stuck = `${rejection} Try a different control on the current page.`;
           if (repeatSkips >= SKIP_BUDGET) {
             notes = "Stopped after several skipped actions. Those skips were not counted as task steps. Counted as partial, not as a site failure.";
@@ -1042,7 +1058,7 @@ export async function runUseCaseJourney(opts: {
     if (shopTask && searchedFor && !sawResults && !searchSubmitted) {
       const opened = await submitTypedSearch();
       if (!opened) {
-        notes = "The search did not run.";
+        notes = unsubmittedSearchNote(searchedFor);
         status = "partial";
       }
     }
@@ -1087,7 +1103,9 @@ export async function runUseCaseJourney(opts: {
         ? "Stopped at the step cap before the task was clearly finished. Counted as partial, not as a failure."
         : shopTask && isProductUrl(page.url())
           ? unfinishedCartNote(searchedFor, "not-opened")
-          : "The journey ended before the expected outcome was confirmed.";
+          : searchedFor && !sawResults
+            ? unsubmittedSearchNote(searchedFor)
+            : "The journey ended before the expected outcome was confirmed.";
       status = "partial";
     }
     const finalUrl = page.url();
@@ -1106,8 +1124,10 @@ function evidenceInput(start: PageSnap, end: PageSnap) {
 function taskEvidence(useCase: JourneyUseCase) {
   return {
     successCriteria: useCase.success_criteria,
+    title: useCase.title,
     taskTitle: useCase.title,
     scenario: useCase.scenario,
+    hints: useCase.task_hints,
     taskHints: useCase.task_hints,
   };
 }

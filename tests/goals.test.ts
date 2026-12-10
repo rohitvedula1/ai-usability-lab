@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, personaForBook, prepareUseCases, shopScenario, shopStartState, siteJourney, taskBookTitle, withoutContradictoryArrival } from "../lib/goals.ts";
+import { alignPersonaWithTasks, applyTypedQuery, concreteShopSubject, genericPhrase, personaForBook, prepareUseCases, readablePersonaLabel, shopScenario, shopStartState, siteJourney, taskBookTitle, withoutContradictoryArrival } from "../lib/goals.ts";
 import { enforcePersonaUseCaseLimits } from "../lib/limits.ts";
 import { taskKind } from "../lib/evidence.ts";
 
@@ -289,4 +289,8 @@ test("persona text follows the cart task and the books on the landing page", () 
   assert.equal(rohan.label, "Rohan, a reader in Delhi looking for The Psychology of Money");
   assert.equal(rohan.context, "They are looking for The Psychology of Money.");
   assert.doesNotMatch(`${rohan.label} ${rohan.context}`, /\bfiction\b|\bnovels?\b/i);
+  assert.equal(
+    readablePersonaLabel("Aarav", "Self-Improvement Enthusiast, looking for Atomic Habits", "Atomic Habits"),
+    "Aarav, a self-improvement enthusiast looking for Atomic Habits",
+  );
 });

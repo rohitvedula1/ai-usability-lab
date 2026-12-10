@@ -591,8 +591,14 @@ async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
   return page
     .evaluate((wanted) => {
       const img = Array.from(document.images).find((item) => {
-        const current = item.currentSrc || item.src || "";
-        return current === wanted || current.includes(wanted.slice(-48));
+        let current = item.currentSrc || item.src || "";
+        try {
+          current = decodeURIComponent(current);
+        } catch {
+          /* keep the raw src */
+        }
+        const isbn = (wanted.match(/97[89]\d{10}/) || [])[0] || "";
+        return current === wanted || (isbn && current.includes(isbn) && current.includes(wanted.slice(0, 24)));
       });
       if (!img || !img.complete || img.naturalWidth < 8) return false;
       const canvas = document.createElement("canvas");
@@ -609,22 +615,21 @@ async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
       }
       let light = 0;
       let inkCenter = 0;
-      let inkEdge = 0;
+      let brown = 0;
       const pixels = context.getImageData(0, 0, width, height).data;
       for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
           const index = (y * width + x) * 4;
-          const pale = pixels[index] > 236 && pixels[index + 1] > 236 && pixels[index + 2] > 228;
-          if (pale) {
-            light += 1;
-            continue;
-          }
-          const center = x > 5 && x < 19 && y > 7 && y < 27;
-          if (center) inkCenter += 1;
-          else inkEdge += 1;
+          const red = pixels[index];
+          const green = pixels[index + 1];
+          const blue = pixels[index + 2];
+          if (red > 120 && red > green && green > blue && red - blue > 25) brown += 1;
+          const pale = red > 220 && green > 210 && blue > 190;
+          if (pale) light += 1;
+          else if (x > 4 && x < 20 && y > 6 && y < 30) inkCenter += 1;
         }
       }
-      return light / (width * height) > 0.7 && inkCenter > 6 && inkEdge * 2 < inkCenter;
+      return light / (width * height) > 0.6 && brown > 12 && inkCenter > 6;
     }, src)
     .catch(() => false);
 }

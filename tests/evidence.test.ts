@@ -21,6 +21,7 @@ import {
   normalizeModelFinding,
   openedEditionNote,
   unfinishedCartNote,
+  unsubmittedSearchNote,
   redundantSearchStep,
   resultPreference,
   sameResultsStep,
@@ -159,6 +160,10 @@ test("completion needs a new url, results, or a genuinely different screen", () 
     true,
   );
   assert.equal(taskKind({ title: "Add one book to the cart" }), "cart");
+  assert.equal(taskKind({ title: "Add a trending non-fiction book to the shopping cart" }), "cart");
+  assert.equal(taskKind({ title: "Find a book", scenario: "Search for it, open a result, and add it to the cart." }), "cart");
+  assert.equal(taskKind({ title: "Find a book", successCriteria: "The cart contains the book." }), "cart");
+  assert.equal(taskKind({ title: "Search domestic hotels using quick city buttons", taskTitle: "Add a trending non-fiction book to the shopping cart" } as { title?: string }), "search");
   assert.equal(cartAdvanced("Cart (0) Shop", "Added to your bag. Cart (1)"), true);
   assert.equal(cartAdvanced("Cart (1)", "Cart (1)"), false);
   assert.equal(
@@ -997,6 +1002,25 @@ test("cards below the screenshot are not named", () => {
   assert.doesNotMatch(language?.observation || "", /Page text shows|Malayalam|Punjabi/);
 });
 
+test("a missing cover names the coverless card, not the first card with the same title", () => {
+  const url = "https://www.bookswagon.com/search-books/atomic-habits";
+  const cards = applyPlaceholderCovers(
+    [
+      "Atomic Habits (EXP) James Clear 0.0 ₹1490 [[/book/atomic-habits-exp-james-clear/9780593189641 Cover of Atomic Habits (EXP)]]",
+      "Atomic Habits James Clear 4.9 ₹1908 [[/book/atomic-habits-james-clear/9780735211292 Cover of Atomic Habits]]",
+      "Atomic Habits Clear, James 0.0 ₹922 [[/book/atomic-habits-na/9781847943910 Cover of Atomic Habits]]",
+    ],
+    ["/_next/image?url=/api/cover/910/9781847943910.jpg"],
+    ["Cover of Atomic Habits"],
+  );
+  const issue = resultPageIssues("Atomic Habits", cards, "", url).find((item) => /no product image|No Image/i.test(item.title));
+  assert.match(issue?.observation || "", /“Atomic Habits”/);
+  assert.doesNotMatch(issue?.observation || "", /EXP/);
+  assert.match(issue?.observation || "", /still listed/);
+  const below = resultPageIssues("Atomic Habits", ["[[/book/atomic-habits-na/9781847943910 Cover of Atomic Habits]] No Image Available"], "No Image Available", url);
+  assert.doesNotMatch(below.find((item) => /No Image|no product image/i.test(item.title))?.observation || "", /still listed|EXP/);
+});
+
 test("a missing cover says the title is listed only when the title is in the shot", () => {
   const url = "https://www.bookswagon.com/search-books/the-psychology-of-money";
   const hidden = resultPageIssues(
@@ -1080,6 +1104,7 @@ test("a model missing-cover finding on the results page uses the measured wordin
   assert.doesNotMatch(normalized.why_it_matters || "", /relies on cover art/);
   assert.equal(unfinishedCartNote("The Psychology of Money", "no-button"), "The product page for “The Psychology of Money” did not show Add to Cart, so the book was not added.");
   assert.match(unfinishedCartNote("The Psychology of Money", "not-opened"), /was not added and the cart was not opened/);
+  assert.equal(unsubmittedSearchNote("The Psychology of Money"), "The search for “The Psychology of Money” was not submitted, so no results were shown.");
 });
 
 test("persona evidence keeps the book title and drops a glued price", () => {

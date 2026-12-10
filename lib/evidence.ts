@@ -100,11 +100,11 @@ export type TaskKind = "search" | "browse" | "details" | "cart" | "other";
 export function taskKind(parts: { title?: string; scenario?: string; hints?: readonly string[]; successCriteria?: string }): TaskKind {
   const title = parts.title || "";
   const blob = `${title} ${parts.scenario || ""} ${(parts.hints || []).join(" ")} ${parts.successCriteria || ""}`;
-  const cart = /\badd(?:ing)?\b[^.]{0,40}\b(?:cart|bag|basket)\b|\badd-to-cart\b|\bin (?:the |your )?(?:cart|bag|basket)\b/i;
+  const cart = /\badd(?:ing)?\b[\s\S]{0,120}\b(?:cart|bag|basket)\b|\badd-to-cart\b|\b(?:in|to|into)\s+(?:the\s+|your\s+)?(?:shopping\s+)?(?:cart|bag|basket)\b|\b(?:cart|bag|basket)\s+contains\b/i;
   const details = /\b(open (?:a|one|the) (?:listing|product|hotel|stay)|view (?:the )?(?:details|listing|product)|product page|listing page)\b/i;
   const search = /\b(search|find|stay|stays|hotels?|oyos?|destination|where to|propert(?:y|ies)|accommodation|results for)\b/i;
   const browse = /\b(browse|categor(?:y|ies)|filter|shop)\b/i;
-  if (cart.test(title) || (cart.test(blob) && !search.test(title))) return "cart";
+  if (cart.test(`${title} ${parts.scenario || ""} ${parts.successCriteria || ""}`)) return "cart";
   if (details.test(title) || (details.test(blob) && !search.test(title))) return "details";
   if (search.test(blob)) return "search";
   if (browse.test(blob)) return "browse";
@@ -377,6 +377,11 @@ export function editionPhrase(edition: string): string {
 export function wrongEditionNote(query: string, edition: string): string {
   const which = /^another language$/i.test(edition) ? "a different-language edition" : `the ${edition} edition`;
   return `The cart has ${which} of “${query.trim() || "the item"}”, not the edition in the query's language.`;
+}
+
+export function unsubmittedSearchNote(query: string): string {
+  const name = query.trim() || "the book";
+  return `The search for “${name}” was not submitted, so no results were shown.`;
 }
 
 /** Travel waits for a place suggestion. A shop search can press Enter when the list never loads. */
@@ -677,14 +682,23 @@ export function coverBytesLookPlaceholder(file: { contentType?: string; length?:
   return file.sha256 === PLACEHOLDER_COVER_SHA256;
 }
 
-/** Attach a probed placeholder to the card with that ISBN or the same cover title. */
+function sameCoverTitle(card: string, name: string): boolean {
+  const title = (bookTitleFromCard(card) || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const wanted = name.toLowerCase().replace(/^cover of\s+/i, "").replace(/[^a-z0-9]+/g, "");
+  return title.length > 2 && title === wanted;
+}
+
+/** Attach a probed placeholder to the card with that ISBN, or to the one card with that exact title. */
 export function applyPlaceholderCovers(cards: readonly string[], srcs: readonly string[], labels: readonly string[] = []): string[] {
   const names = labels.map((label) => label.replace(/^cover of\s+/i, "").replace(/\s+/g, " ").trim()).filter((name) => name.length > 3 && !/no image/i.test(name));
   return cards.map((card) => {
     if (/no image available/i.test(card)) return card;
     const isbn = (card.match(/97[89]\d{10}/) || [])[0] || "";
     const bySrc = Boolean(isbn) && srcs.some((src) => src.includes(isbn));
-    const byName = names.some((name) => card.toLowerCase().includes(name.toLowerCase()));
+    const byName = names.some((name) => {
+      const hits = cards.filter((other) => sameCoverTitle(other, name));
+      return hits.length === 1 && hits[0] === card;
+    });
     return bySrc || byName ? `${card} No Image Available` : card;
   });
 }

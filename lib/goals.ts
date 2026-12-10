@@ -87,6 +87,16 @@ export function personaForBook(label: string, context: string, book: string): { 
   return { label: labeled, context: contradicts ? `They are looking for ${book}.` : context };
 }
 
+/** "Self-Improvement Enthusiast, looking for Atomic Habits" keeps the person's name. */
+export function readablePersonaLabel(name: string, label: string, book: string): string {
+  const prepared = personaForBook(label, "", book).label;
+  const rest = prepared.replace(new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,:]\\s*`, "i"), "").replace(/^(?:a|an)\s+/i, "");
+  const role = rest.replace(/\s*,?\s*looking for\s+.+$/i, "").trim();
+  const roleText = role ? role.toLowerCase() : "reader";
+  const article = /^[aeiou]/i.test(roleText) ? "an" : "a";
+  return `${name}, ${article} ${roleText} looking for ${book}`;
+}
+
 /** A shop task title is always this sentence, built from the query that was typed. */
 export function shopTaskTitle(query: string): string {
   return dropDoubleArticle(`Find and add ${query.trim()} to the cart`);
@@ -226,7 +236,8 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; labe
     if (!allowed(title)) context = context.split(title).join(subject);
   }
   const copy = personaForBook(label || "", context, subject);
-  return { ...persona, label: copy.label, primary_goal: `Find and add ${subject} to the cart.`, context: copy.context, evidence };
+  const named = persona.name ? readablePersonaLabel(persona.name, copy.label || label || "", subject) : copy.label;
+  return { ...persona, label: named || persona.label, primary_goal: `Find and add ${subject} to the cart.`, context: copy.context, evidence };
 }
 
 /** Put the whole-goal task first. If the model only wrote a search, rewrite one into the cart or listing task. */

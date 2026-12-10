@@ -287,19 +287,23 @@ function ReportView({
       {report.personas.map((p) => (
         <section className="card" key={p.id} aria-labelledby={`${p.id}-h`} style={{ marginBottom: 14 }}>
           <h3 id={`${p.id}-h`}>
-            {p.name}: {p.label}
+            {p.label.toLowerCase().startsWith(p.name.toLowerCase()) ? p.label : `${p.name}: ${p.label}`}
           </h3>
           <p className="muted">Confidence: {p.confidence}</p>
           <p>{p.context}</p>
           <p>
             <strong>Goal:</strong> {p.primary_goal}
           </p>
-          <strong>Evidence on the site</strong>
-          <ul className="tight">
-            {p.evidence.map((item, i) => (
-              <li key={i}>{item}</li>
-            ))}
-          </ul>
+          {p.evidence.length > 0 && (
+            <>
+              <strong>Evidence on the site</strong>
+              <ul className="tight">
+                {p.evidence.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            </>
+          )}
           <strong>Assumptions</strong>
           <ul className="tight">
             {p.assumptions.map((item, i) => (
