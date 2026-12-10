@@ -166,17 +166,22 @@ export async function addToCartControl(page: Page): Promise<{ busy: boolean; goT
         return rect.width > 8 && rect.height > 8 && rect.bottom > 0 && rect.top < window.innerHeight;
       };
       const glyph = /[\u25CC\u25D0-\u25D5\u25E6\u27F3\u21BB\u23F3]/;
+      const spinnerClass = (el: Element) => {
+        const cls = typeof el.className === "string" ? el.className : "";
+        return /spinner|(?:^|\s)spin(?:\s|$)|animate-spin/i.test(cls);
+      };
       let busy = false;
       let goToCart = false;
       for (const button of Array.from(document.querySelectorAll("button, a, [role='button']"))) {
         if (!visible(button)) continue;
-        const name = `${button.textContent || ""} ${button.getAttribute("aria-label") || ""}`.replace(/\s+/g, " ");
+        const shown = ((button as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
+        const name = shown || (button.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
         const disabled = (button as HTMLButtonElement).disabled || button.getAttribute("aria-disabled") === "true" || button.getAttribute("aria-busy") === "true";
-        const marked = /spinner|spin|loading|busy/i.test(typeof button.className === "string" ? button.className : "");
-        const childSpin = Boolean(button.querySelector("[class*='spinner' i], [class*='spin' i], [class*='loading' i]"));
+        const marked = spinnerClass(button);
+        const childSpin = Array.from(button.querySelectorAll("[class*='spinner' i], [class*='spin' i], [class*='loading' i]")).some((el) => visible(el) && spinnerClass(el));
         const spinning = disabled || marked || glyph.test(name) || childSpin;
         if (/go to cart/i.test(name) && !/add to cart/i.test(name)) {
-          if (!disabled && !glyph.test(name)) goToCart = true;
+          if (!spinning) goToCart = true;
           continue;
         }
         if (/add to cart/i.test(name) && spinning) busy = true;
@@ -211,7 +216,16 @@ async function chromeBusy(page: Page): Promise<boolean> {
         const text = (el.textContent || "").replace(/\s+/g, " ").trim();
         return text.length < 2;
       });
-      const spin = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some((el) => shown(el, 8, 8));
+      const widget = (el: Element) => Boolean(el.closest("[role='alert'], [role='status'], [class*='toast' i], [class*='chat' i], [id*='chat' i]"));
+      const spin = Array.from(document.querySelectorAll("[class*='spinner' i], [class*='spin' i], [aria-busy='true']")).some((el) => {
+        if (!shown(el, 8, 8) || widget(el)) return false;
+        if (el.getAttribute("aria-busy") === "true") {
+          const label = ((el as HTMLElement).innerText || "").replace(/\s+/g, " ");
+          return /add to cart/i.test(label);
+        }
+        const cls = typeof el.className === "string" ? el.className : "";
+        return /spinner|(?:^|\s)spin(?:\s|$)|animate-spin/i.test(cls);
+      });
       return skeleton || spin;
     })
     .catch(() => false);

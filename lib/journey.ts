@@ -25,6 +25,7 @@ import {
   type IssueStep,
   resultClickRejection,
   openedEditionNote,
+  editionRedirect,
   resultPreference,
   unfinishedCartNote,
   unsubmittedSearchNote,
@@ -233,7 +234,7 @@ export async function runUseCaseJourney(opts: {
     if (isHomepage(page.url())) await pauseHero(page).catch(() => {});
     const chromeSettled = await settleChrome(page).catch(() => true);
     const cartSettled = requireGoToCart ? await addToCartReady(page).catch(() => false) : true;
-    lastShotSettled = chromeSettled && cartSettled;
+    lastShotSettled = requireGoToCart ? cartSettled : chromeSettled;
     const jpeg = await shoot(page);
     if (!jpeg.length) return null;
     shots += 1;
@@ -659,7 +660,8 @@ export async function runUseCaseJourney(opts: {
           stopLoop = true;
           break;
         }
-        const element = action.targetId ? snap.elements.find((item) => item.id === action.targetId) : undefined;
+        let element = action.targetId ? snap.elements.find((item) => item.id === action.targetId) : undefined;
+        let stepAction = action;
         const key = actionKey({ type: action.type, targetId: action.targetId, text: action.text, label: element?.name });
         const fingerprint = pageFingerprint(snap);
         const labelKey = (element?.name || "").trim().toLowerCase();
@@ -704,8 +706,9 @@ export async function runUseCaseJourney(opts: {
           }
         }
         if (action.type === "click" && searchedFor && element && !/add to cart|buy now|search/i.test(element.name)) {
+          const clickedElement = element;
           const own = await page
-            .locator(`[data-aul-id="${element.id}"]`)
+            .locator(`[data-aul-id="${clickedElement.id}"]`)
             .evaluate((el) => {
               const text = (el.textContent || "").replace(/\s+/g, " ").trim();
               const link = el.closest("a") || (el instanceof HTMLAnchorElement ? el : null);
@@ -716,16 +719,16 @@ export async function runUseCaseJourney(opts: {
               const href = link instanceof HTMLAnchorElement ? link.href : "";
               return `${text} ${alt} ${title} ${href}`.replace(/\s+/g, " ").trim().slice(0, 400);
             })
-            .catch(() => `${element.name} ${element.href || ""}`);
-          const times = languageRejects.get(element.id) || 0;
-          const href = element.href || "";
+            .catch(() => `${clickedElement.name} ${clickedElement.href || ""}`);
+          const times = languageRejects.get(clickedElement.id) || 0;
+          const href = clickedElement.href || "";
           const matched = snap.visibleCards.find((card) => {
             const path = (card.match(/\/book\/[^\s\]}]+/) || [])[0] || "";
             return Boolean(path) && href.includes(path);
           });
           let marked = (matched || "").match(/\{\{([^}]+)\}\}/)?.[1] || "";
           if (!marked && href) marked = await languageForHref(page, href);
-          const coverLabel = `${own || element.name} ${element.href || ""} ${marked}`.trim();
+          const coverLabel = `${own || clickedElement.name} ${clickedElement.href || ""} ${marked}`.trim();
           const clickedCard = `${matched || coverLabel}${marked ? ` {{${marked}}}` : ""}`;
           language = resultPreference(searchedFor, clickedCard, snap.visibleCards, times)
             || resultClickRejection(
@@ -734,7 +737,17 @@ export async function runUseCaseJourney(opts: {
               snap.visibleCards.map((card) => withLanguageTokens(card.replace(/\{\{[^}]*\}\}/g, ""))),
               times,
             );
-          if (language) languageRejects.set(element.id, times + 1);
+          if (language) {
+            languageRejects.set(clickedElement.id, times + 1);
+            const instead = editionRedirect(searchedFor, clickedCard, snap.visibleCards, times);
+            const path = (instead?.match(/\/book\/[^\s\]}]+/) || [])[0] || "";
+            const replacement = path ? snap.elements.find((item) => item.href.includes(path) && item.id !== clickedElement.id) : undefined;
+            if (replacement) {
+              element = replacement;
+              stepAction = { ...action, targetId: replacement.id };
+              language = null;
+            }
+          }
         }
         const dead =
           labelKey && deadLabels.has(labelKey)
@@ -780,7 +793,7 @@ export async function runUseCaseJourney(opts: {
           const signal = await waitForAdd();
           if (signal !== "none") sawAddToast = true;
         }
-        const performed = await perform(page, safe, action, snap, opts.account, opts.pinnedHost);
+        const performed = await perform(page, safe, stepAction, snap, opts.account, opts.pinnedHost);
         page = performed.page;
         const awaitingCartButton = action.type === "click" && /\badd to cart\b/i.test(performed.label);
         if (awaitingCartButton) {

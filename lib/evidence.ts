@@ -301,10 +301,6 @@ function sameCard(a: string, b: string): boolean {
   return left === right || (left.length > 16 && right.length > 16 && (left.includes(right) || right.includes(left)));
 }
 
-/**
- * Reject a click only when this card's own title is another language and a different
- * same-language card is on the page. `timesRejected` stops the same card being blocked twice.
- */
 /** Pull a language name out of a slug such as "telugutelugu" or "atomic-habits-tamil-james-clear". */
 export function withLanguageTokens(text: string): string {
   const compact = text.toLowerCase().replace(/[^a-z]+/g, "");
@@ -331,24 +327,39 @@ function cardHasRating(card: string): boolean {
   return Boolean(rating && rating[1] !== "0.0");
 }
 
-/** Prefer an English result with a real cover over a foreign edition, a missing cover, or a 0.0 rating. */
-export function resultPreference(query: string, clicked: string, cards: readonly string[], timesRejected = 0): string | null {
-  if (timesRejected >= 1) return null;
+/** The visible English card to open instead of a foreign edition, a missing cover, or a 0.0 rating. */
+export function preferredMatchingCard(query: string, clicked: string, cards: readonly string[]): string | null {
   const wanted = query.trim().toLowerCase();
   if (wanted.length < 3) return null;
   const others = cards.filter((card) => card.toLowerCase().includes(wanted) && !sameCard(card, clicked) && !cardLooksForeign(card));
   if (!others.length) return null;
-  const best = [...others].sort((a, b) => Number(cardHasCover(b)) - Number(cardHasCover(a)) || Number(cardHasRating(b)) - Number(cardHasRating(a)))[0];
+  return [...others].sort((a, b) => Number(cardHasCover(b)) - Number(cardHasCover(a)) || Number(cardHasRating(b)) - Number(cardHasRating(a)))[0];
+}
+
+/**
+ * On a repeat click of a foreign edition, open this English card instead of the foreign one.
+ * The first click is only rejected. A missing cover or a 0.0 is not redirected.
+ */
+export function editionRedirect(query: string, clicked: string, cards: readonly string[], timesRejected: number): string | null {
+  if (timesRejected < 1) return null;
+  if (!cardLooksForeign(clicked) && !isOtherLanguage(withLanguageTokens(clicked))) return null;
+  return preferredMatchingCard(query, clicked, cards);
+}
+
+/** Prefer an English result with a real cover over a foreign edition, a missing cover, or a 0.0 rating. */
+export function resultPreference(query: string, clicked: string, cards: readonly string[], timesRejected = 0): string | null {
+  const best = preferredMatchingCard(query, clicked, cards);
+  if (!best) return null;
   const title = bookTitleFromCard(best.replace(/\{\{[^}]*\}\}/g, "")) || query.trim();
   if (!title) return null;
-  if (cardLooksForeign(clicked)) return `“${title}” is the edition that matches the query. Open that result instead.`;
+  if (cardLooksForeign(clicked) || isOtherLanguage(withLanguageTokens(clicked))) return `“${title}” is the edition that matches the query. Open that result instead.`;
+  if (timesRejected >= 1) return null;
   if (!cardHasCover(clicked) && cardHasCover(best)) return `That result has no cover. Open “${title}” instead.`;
   if (!cardHasRating(clicked) && cardHasRating(best) && cardHasCover(best)) return `That result shows 0.0. Open “${title}” instead.`;
   return null;
 }
 
-export function resultClickRejection(query: string, label: string, candidates: readonly string[] = [], timesRejected = 0): string | null {
-  if (timesRejected >= 1) return null;
+export function resultClickRejection(query: string, label: string, candidates: readonly string[] = [], _timesRejected = 0): string | null {
   const wanted = query.trim();
   if (!/[A-Za-z]{3}/.test(wanted) || isOtherLanguage(wanted)) return null;
   const own = withLanguageTokens(label.trim());

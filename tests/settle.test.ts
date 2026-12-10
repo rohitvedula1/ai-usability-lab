@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { readProductDetails, watchProductPayloads } from "../lib/browser.ts";
 import { foreignEdition, languageFromEmbedded } from "../lib/evidence.ts";
-import { addToCartReady, addToCartSpinning, settleAddToCart, settleCart, settlePage } from "../lib/settle.ts";
+import { addToCartReady, addToCartSpinning, settleAddToCart, settleCart, settleChrome, settlePage } from "../lib/settle.ts";
 
 test("a skeleton screen is not captured as the result once listings render", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -95,6 +95,33 @@ test("an Add To Cart button with a spinner is not settled until it says Go to Ca
     const stuck = await settleAddToCart(page, 600);
     assert.equal(stuck, false);
     assert.equal(await addToCartSpinning(page), true);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Go to Cart is settled even when a hidden spinner and a chat widget remain", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<!doctype html><body>
+      <button id="add" style="width:180px;height:44px">
+        <span style="display:none">Add To Cart</span>
+        <span class="spinner" style="display:none;width:16px;height:16px"></span>
+        Go to Cart
+      </button>
+      <span>1</span>
+      <div class="chat-widget" style="position:fixed;right:12px;bottom:12px">
+        <div class="spinner" aria-busy="true" style="width:28px;height:28px;background:#6c5ce7"></div>
+      </div>
+      <div role="status" class="toast">Added to cart successfully!</div>
+    </body>`);
+    assert.equal(await addToCartSpinning(page), false);
+    assert.equal(await addToCartReady(page), true);
+    const started = Date.now();
+    const quiet = await settleChrome(page, 1_200);
+    assert.equal(quiet, true);
+    assert.ok(Date.now() - started < 1_000, "a chat spinner kept the page unsettled");
   } finally {
     await browser.close();
   }

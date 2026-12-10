@@ -99,7 +99,7 @@ export function personaForBook(label: string, context: string, book: string): { 
 export function readablePersonaLabel(name: string, label: string, book: string): string {
   const prepared = personaForBook(label, "", book).label;
   const rest = prepared.replace(new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,:]\\s*`, "i"), "").replace(/^(?:a|an)\s+/i, "");
-  const role = rest.replace(/\s*,?\s*looking for\s+.+$/i, "").trim();
+  const role = rest.replace(/\s*,?\s*looking\b[\s\S]*$/i, "").replace(/[, ]+$/g, "").trim();
   const roleText = restorePlaces(role ? role.toLowerCase() : "reader");
   const article = /^[aeiou]/i.test(roleText) ? "an" : "a";
   return `${name}, ${article} ${roleText} looking for ${book}`;

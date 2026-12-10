@@ -24,6 +24,7 @@ import {
   unfinishedCartNote,
   unsubmittedSearchNote,
   redundantSearchStep,
+  editionRedirect,
   resultPreference,
   sameResultsStep,
   stepNote,
@@ -906,7 +907,11 @@ test("step notes describe what happened, and a search submit on an open results 
   const hindi = "Atomic Habits James Clear 4.8 ₹339 [[/book/atomic-habits-james-clear/9789390085255]] {{Hindi}}";
   const bare = "Atomic Habits Clear, James 0.0 ₹922 No Image Available [[/book/atomic-habits-na/9781847943910]]";
   assert.match(resultPreference("Atomic Habits", hindi, [english, hindi, bare]) || "", /Atomic Habits.*edition that matches/);
-  assert.equal(resultPreference("Atomic Habits", hindi, [english, hindi, bare], 1), null);
+  assert.match(resultPreference("Atomic Habits", hindi, [english, hindi, bare], 1) || "", /edition that matches/);
+  assert.match(resultPreference("Atomic Habits", hindi, [english, hindi, bare], 2) || "", /edition that matches/);
+  assert.equal(editionRedirect("Atomic Habits", hindi, [english, hindi, bare], 0), null);
+  assert.match(editionRedirect("Atomic Habits", hindi, [english, hindi, bare], 1) || "", /9780735211292/);
+  assert.doesNotMatch(editionRedirect("Atomic Habits", hindi, [english, hindi, bare], 1) || "", /9789390085255/);
   assert.match(resultPreference("Atomic Habits", bare, [english, bare]) || "", /no cover/);
   assert.equal(alignStepNote("Opened it.", "Hindi", "Atomic Habits", true), "Opened the Hindi edition of “Atomic Habits”, then went back to the results.");
 });

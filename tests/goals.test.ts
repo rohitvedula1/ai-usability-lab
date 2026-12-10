@@ -305,4 +305,8 @@ test("persona text follows the cart task and the books on the landing page", () 
     readablePersonaLabel("Aarav", "Aarav, a student in New Delhi preparing for competitive exams", "Atomic Habits"),
     "Aarav, a student in New Delhi preparing for competitive exams looking for Atomic Habits",
   );
+  assert.equal(
+    readablePersonaLabel("Aarav", "Aarav, a reader in Mumbai, looking to buy popular bestsellers online", "Atomic Habits"),
+    "Aarav, a reader in Mumbai looking for Atomic Habits",
+  );
 });
