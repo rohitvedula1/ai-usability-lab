@@ -8,7 +8,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; line-height: 1.5; }
-main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 80px; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 80px; overflow-wrap: anywhere; }
 h1 { font-size: 1.9rem; margin: 0 0 4px; }
 h2 { font-size: 1.35rem; margin: 40px 0 12px; }
 h3 { font-size: 1.05rem; margin: 0 0 6px; }
@@ -43,9 +43,16 @@ button.primary[disabled] { opacity: .6; cursor: progress; }
 .status-completed { color: var(--green); background: var(--green-bg); }
 .status-partial, .status-not_attempted { color: var(--yellow); background: var(--yellow-bg); }
 .status-failed, .status-blocked { color: var(--red); background: var(--red-bg); }
-dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
+.status-stopped_at_boundary { color: #1d4e89; background: #e7f0fa; }
+.scale { margin: 8px 0 0; padding-left: 18px; }
+.journey { margin: 8px 0 0; padding-left: 18px; }
+.journey li { margin: 0 0 10px; }
+.journey img, img.mini { max-width: 280px; }
+.error-inline { color: var(--red); font-weight: 600; }
+dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 0; min-width: 0; }
 dl.kv dt { font-weight: 600; }
-dl.kv dd { margin: 0; }
+dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.card, .finding, .journey { min-width: 0; max-width: 100%; }
 ul.tight { margin: 4px 0 8px; padding-left: 20px; }
 .finding { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; margin-bottom: 14px; }
 @media (max-width: 860px) { .finding { grid-template-columns: 1fr; } }
