@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { assessRequest } from "./boundary.ts";
-import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, applyPlaceholderCovers, cardNeedsLanguage, coverBytesLookPlaceholder, coverPlaceholder, coverProbePlan, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
+import { COVER_BYTE_CAP, COVER_PROBE_MS, PAYLOAD_BYTE_CAP, applyPlaceholderCovers, cardNeedsLanguage, coverBytesLookPlaceholder, coverPlaceholder, coverProbePlan, coverSampleLooksMissing, languageFromEmbedded, payloadReadPlan, upstreamImageUrl } from "./evidence.ts";
 import { hostIsPublic } from "./safety.ts";
 import { sameSite } from "./site.ts";
 
@@ -473,7 +473,8 @@ export async function snapshotPage(page: Page): Promise<PageSnap> {
       const priceBox = priceEl?.getBoundingClientRect();
       const price = priceBox && fullyIn(priceBox) ? clean(priceEl?.textContent || "") : "";
       if (!price && !imageVisible) continue;
-      const headingVisible = Boolean(headingBox && fullyIn(headingBox));
+      const headingShown = headingBox ? Math.min(headingBox.bottom, window.innerHeight) - Math.max(headingBox.top, 0) : 0;
+      const headingVisible = Boolean(headingBox && headingShown >= 10 && headingBox.left < window.innerWidth && headingBox.right > 0);
       const headingText = heading instanceof HTMLElement && headingVisible ? paintedText(heading) : "";
       const ratingEl = link.querySelector("[aria-label*='rating' i], [class*='rating' i]");
       const ratingBox = ratingEl?.getBoundingClientRect();
@@ -586,9 +587,9 @@ async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstr
   return missing;
 }
 
-/** Same rule as placeholderIconSample: a red B on a pale field, not a pale real cover. */
+/** Sample the cover and classify it with the shared red-B and grey-wordmark checks. */
 async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
-  return page
+  const sample = await page
     .evaluate((wanted) => {
       const img = Array.from(document.images).find((item) => {
         let current = item.currentSrc || item.src || "";
@@ -600,42 +601,27 @@ async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
         const isbn = (wanted.match(/97[89]\d{10}/) || [])[0] || "";
         return current === wanted || (isbn.length > 0 && current.includes(isbn));
       });
-      if (!img || !img.complete || img.naturalWidth < 8) return false;
+      if (!img || !img.complete || img.naturalWidth < 8) return null;
       const canvas = document.createElement("canvas");
       const width = 24;
       const height = 32;
       canvas.width = width;
       canvas.height = height;
       const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) return false;
+      if (!context) return null;
       try {
         context.drawImage(img, 0, 0, width, height);
       } catch {
-        return false;
+        return null;
       }
       const pixels = context.getImageData(0, 0, width, height).data;
-      let pale = 0;
-      const reds = [];
-      for (let y = 0; y < height; y += 1) {
-        for (let x = 0; x < width; x += 1) {
-          const index = (y * width + x) * 4;
-          const red = pixels[index];
-          const green = pixels[index + 1];
-          const blue = pixels[index + 2];
-          if (red > 210 && green > 200 && blue > 185) pale += 1;
-          if (red > 160 && green < 110 && blue < 110 && red - green > 70) reds.push([x, y]);
-        }
-      }
-      if (pale / (width * height) < 0.55 || reds.length < 8) return false;
-      const xs = reds.map((point) => point[0]);
-      const ys = reds.map((point) => point[1]);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
-      return maxX - minX <= 12 && maxY - minY <= 14 && minX >= 3 && maxX <= 21 && minY >= 3 && maxY <= 24;
+      const rgb = [];
+      for (let index = 0; index < pixels.length; index += 4) rgb.push(pixels[index], pixels[index + 1], pixels[index + 2]);
+      return rgb;
     }, src)
-    .catch(() => false);
+    .catch(() => null);
+  if (!sample) return false;
+  return coverSampleLooksMissing(Uint8Array.from(sample));
 }
 
 async function probeCoverUrl(page: Page, url: string): Promise<boolean> {

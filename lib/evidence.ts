@@ -587,7 +587,7 @@ export function resultPageIssues(query: string, cards: readonly string[], pageTe
     issues.push({
       title: home ? "Homepage cards have no cover" : "A result has no product image",
       observation: home && missingNames.length
-        ? `${joinAnd(missingNames)} on the homepage show “No Image Available”.`
+        ? `${joinAnd(missingNames)} on the homepage ${missingNames.length > 1 ? "show" : "shows"} “No Image Available”.`
         : home
           ? "A book card on the homepage shows “No Image Available”."
           : missingNames.length
@@ -710,6 +710,38 @@ export function placeholderIconSample(rgb: Uint8Array, width = 24, height = 32):
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
   return maxX - minX <= 12 && maxY - minY <= 14 && minX >= 3 && maxX <= 21 && minY >= 3 && maxY <= 24;
+}
+
+/**
+ * A grey "No Image Available" wordmark: two lines of grey text on a grey field, and almost no color.
+ * The red-B graphic is handled separately. A cream or white book cover is not this.
+ * `rgb` is width*height*3 bytes, the cover scaled to 24×32.
+ */
+export function greyTextPlaceholderSample(rgb: Uint8Array, width = 24, height = 32): boolean {
+  if (rgb.length < width * height * 3) return false;
+  let pale = 0;
+  let colored = 0;
+  const rowInk = new Array<number>(height).fill(0);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 3;
+      const red = rgb[index] ?? 0;
+      const green = rgb[index + 1] ?? 0;
+      const blue = rgb[index + 2] ?? 0;
+      const sat = Math.max(red, green, blue) - Math.min(red, green, blue);
+      if (sat > 22) colored += 1;
+      else if (red > 205 && green > 205 && blue > 205) pale += 1;
+      else if (red < 200) rowInk[y] = (rowInk[y] ?? 0) + 1;
+    }
+  }
+  const textRows = rowInk.filter((count) => count >= 8).length;
+  const total = width * height;
+  return colored / total < 0.02 && pale / total > 0.7 && textRows >= 2;
+}
+
+/** Either missing-cover graphic: the red B, or the grey "No Image Available" words. */
+export function coverSampleLooksMissing(rgb: Uint8Array, width = 24, height = 32): boolean {
+  return placeholderIconSample(rgb, width, height) || greyTextPlaceholderSample(rgb, width, height);
 }
 
 function sameCoverTitle(card: string, name: string): boolean {

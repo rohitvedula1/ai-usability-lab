@@ -40,6 +40,8 @@ import {
   applyPlaceholderCovers,
   composeVisibleCard,
   coverBytesLookPlaceholder,
+  coverSampleLooksMissing,
+  greyTextPlaceholderSample,
   placeholderIconSample,
   mergeHomepageCoverFindings,
   coverPlaceholder,
@@ -1009,7 +1011,50 @@ test("the red B placeholder is not a pale real cover", () => {
   assert.equal(placeholderIconSample(sample("placeholder")), true);
   assert.equal(placeholderIconSample(sample("pale-thinking-clearly")), false);
   assert.equal(placeholderIconSample(sample("pale-same-as-ever")), false);
+  assert.equal(greyTextPlaceholderSample(sample("pale-thinking-clearly")), false);
+  assert.equal(greyTextPlaceholderSample(sample("pale-same-as-ever")), false);
+  assert.equal(coverSampleLooksMissing(sample("pale-thinking-clearly")), false);
+  assert.equal(coverSampleLooksMissing(sample("pale-same-as-ever")), false);
   assert.equal(bookTitleFromCard("The Art of Thinking Clearly: Rolf Dobelli 4.8 ₹354"), "The Art of Thinking Clearly");
+});
+
+test("a grey No Image wordmark on a partly clipped card is still named", () => {
+  const width = 24;
+  const height = 32;
+  const grey = new Uint8Array(width * height * 3);
+  grey.fill(232);
+  for (const y of [12, 13, 14, 18, 19, 20]) {
+    for (let x = 4; x < 20; x += 1) {
+      const index = (y * width + x) * 3;
+      grey[index] = 118;
+      grey[index + 1] = 118;
+      grey[index + 2] = 118;
+    }
+  }
+  assert.equal(greyTextPlaceholderSample(grey), true);
+  assert.equal(placeholderIconSample(grey), false);
+  assert.equal(coverSampleLooksMissing(grey), true);
+  const home = "https://www.bookswagon.com/";
+  const clipped = composeVisibleCard({
+    heading: "Goodbye, Eri",
+    headingInView: true,
+    rating: "5.0",
+    ratingInView: true,
+    price: "₹859",
+    priceInView: true,
+    path: "/book/goodbye-eri-tatsuki-fujimoto/9781974738939",
+    alt: "Cover of Goodbye, Eri",
+  });
+  const cards = applyPlaceholderCovers(
+    [clipped, "Malgudi Days R. K. Narayan 4.8 ₹204 No Image Available [[/book/malgudi-days/9788185986173 Cover of Malgudi Days]]"],
+    [],
+    ["Cover of Goodbye, Eri"],
+  );
+  const belowFold = "[[/book/some-title/9780000000001 Cover of Some Title]]";
+  const issue = resultPageIssues("", [...cards, `${belowFold} No Image Available`], "", home).find((item) => item.title === "Homepage cards have no cover");
+  assert.match(issue?.observation || "", /Goodbye/);
+  assert.match(issue?.observation || "", /Malgudi Days/);
+  assert.doesNotMatch(issue?.observation || "", /Some Title/);
 });
 
 test("a missing cover names the coverless card, not the first card with the same title", () => {
