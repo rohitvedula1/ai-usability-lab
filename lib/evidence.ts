@@ -339,7 +339,8 @@ export function resultPreference(query: string, clicked: string, cards: readonly
   const others = cards.filter((card) => card.toLowerCase().includes(wanted) && !sameCard(card, clicked) && !cardLooksForeign(card));
   if (!others.length) return null;
   const best = [...others].sort((a, b) => Number(cardHasCover(b)) - Number(cardHasCover(a)) || Number(cardHasRating(b)) - Number(cardHasRating(a)))[0];
-  const title = bookTitleFromCard(best.replace(/\{\{[^}]*\}\}/g, "")) || "the other result";
+  const title = bookTitleFromCard(best.replace(/\{\{[^}]*\}\}/g, "")) || query.trim();
+  if (!title) return null;
   if (cardLooksForeign(clicked)) return `“${title}” is the edition that matches the query. Open that result instead.`;
   if (!cardHasCover(clicked) && cardHasCover(best)) return `That result has no cover. Open “${title}” instead.`;
   if (!cardHasRating(clicked) && cardHasRating(best) && cardHasCover(best)) return `That result shows 0.0. Open “${title}” instead.`;
@@ -504,7 +505,7 @@ export function bookTitleFromCard(card: string): string | null {
   } else if (words.length >= 4 && /^[A-Z][a-z]+$/.test(words[words.length - 2] || "") && /^[A-Z][a-z]+$/.test(words[words.length - 1] || "") && !/^(of|the|a|an|and)$/i.test(words[words.length - 3] || "")) {
     cleaned = words.slice(0, -2).join(" ");
   }
-  const cut = cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "";
+  const cut = (cleaned.split(/\b(?:paperback|hardcover|add to cart)\b/i)[0]?.trim() || "").replace(/[:;,.]+$/g, "").trim();
   if (cut.length < 3) return null;
   return cut.slice(0, 70);
 }
@@ -680,6 +681,35 @@ export function coverBytesLookPlaceholder(file: { contentType?: string; length?:
   if (/image\/gif/i.test(file.contentType || "") || /^GIF8/i.test(file.magic || "")) return true;
   if (file.length === 81994) return true;
   return file.sha256 === PLACEHOLDER_COVER_SHA256;
+}
+
+/**
+ * The Bookswagon missing-cover graphic: a red B on a pale field.
+ * A pale or white real cover does not have that red letter.
+ * `rgb` is width*height*3 bytes, the cover scaled to 24×32.
+ */
+export function placeholderIconSample(rgb: Uint8Array, width = 24, height = 32): boolean {
+  if (rgb.length < width * height * 3) return false;
+  let pale = 0;
+  const reds: Array<[number, number]> = [];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 3;
+      const red = rgb[index] ?? 0;
+      const green = rgb[index + 1] ?? 0;
+      const blue = rgb[index + 2] ?? 0;
+      if (red > 210 && green > 200 && blue > 185) pale += 1;
+      if (red > 160 && green < 110 && blue < 110 && red - green > 70) reds.push([x, y]);
+    }
+  }
+  if (pale / (width * height) < 0.55 || reds.length < 8) return false;
+  const xs = reds.map((point) => point[0]);
+  const ys = reds.map((point) => point[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return maxX - minX <= 12 && maxY - minY <= 14 && minX >= 3 && maxX <= 21 && minY >= 3 && maxY <= 24;
 }
 
 function sameCoverTitle(card: string, name: string): boolean {

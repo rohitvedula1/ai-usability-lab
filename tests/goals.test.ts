@@ -255,8 +255,9 @@ test("persona text follows the cart task and the books on the landing page", () 
       context: "Aarav wants to purchase personal development books like Atomic Habits to read during his semester break.",
       primary_goal: "Find and view a popular self-help book listing with discounted pricing.",
       evidence: [
-        "Visible trending section featuring Atomic Habits by James Clear",
-        "The landing page prominently features bestselling titles like Atomic Habits and The Psychology of Money with discount percentages.",
+        "Featured title 'Atomic Habits' visible on the landing page under trending sections",
+        "Visible discount badges like 'Atomic Habits'",
+        "Search bar present at the top of the page for quick queries",
       ],
     },
     [{
@@ -271,7 +272,7 @@ test("persona text follows the cart task and the books on the landing page", () 
   assert.equal(persona.primary_goal, "Find and add The Psychology of Money to the cart.");
   assert.match(persona.context, /The Psychology of Money/);
   assert.doesNotMatch(persona.context, /Atomic Habits/);
-  assert.equal(persona.evidence.length, 0);
+  assert.deepEqual(persona.evidence, ["Search bar present at the top of the page for quick queries"]);
   assert.equal(
     withoutContradictoryArrival("Aarav, a fiction reader in Delhi looking for popular bestsellers, lands from a search engine.", "At the top of the homepage, with no account."),
     "Aarav, a fiction reader in Delhi looking for popular bestsellers.",
@@ -292,5 +293,9 @@ test("persona text follows the cart task and the books on the landing page", () 
   assert.equal(
     readablePersonaLabel("Aarav", "Self-Improvement Enthusiast, looking for Atomic Habits", "Atomic Habits"),
     "Aarav, a self-improvement enthusiast looking for Atomic Habits",
+  );
+  assert.equal(
+    readablePersonaLabel("Aarav", "Aarav, a student in New Delhi preparing for competitive exams", "Atomic Habits"),
+    "Aarav, a student in New Delhi preparing for competitive exams looking for Atomic Habits",
   );
 });

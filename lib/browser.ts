@@ -556,7 +556,7 @@ async function placeholderCoverLabels(page: Page, covers: { alt: string; src: st
     await Promise.all(
       queue.slice(index, index + 4).map(async (cover) => {
         const upstream = upstreamImageUrl(cover.src, page.url());
-        const probed = cover.broken || (upstream && sameSite(upstream, page.url()) ? await coverIsPlaceholder(page, cache, upstream, cover.src) : false);
+        const probed = Boolean(upstream && sameSite(upstream, page.url()) && (await coverIsPlaceholder(page, cache, upstream, cover.src)));
         const missing = probed || (await paintedPlaceholder(page, cover.src));
         if (!missing && !/no image available/i.test(cover.alt)) return;
         const label = cover.alt || "No Image Available";
@@ -586,7 +586,7 @@ async function coverIsPlaceholder(page: Page, cache: Map<string, boolean>, upstr
   return missing;
 }
 
-/** The Bookswagon "No Image" graphic is mostly empty, with the icon in the middle. A real cover, even a pale one, has ink toward the edges. */
+/** Same rule as placeholderIconSample: a red B on a pale field, not a pale real cover. */
 async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
   return page
     .evaluate((wanted) => {
@@ -598,7 +598,7 @@ async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
           /* keep the raw src */
         }
         const isbn = (wanted.match(/97[89]\d{10}/) || [])[0] || "";
-        return current === wanted || (isbn && current.includes(isbn) && current.includes(wanted.slice(0, 24)));
+        return current === wanted || (isbn.length > 0 && current.includes(isbn));
       });
       if (!img || !img.complete || img.naturalWidth < 8) return false;
       const canvas = document.createElement("canvas");
@@ -613,23 +613,27 @@ async function paintedPlaceholder(page: Page, src: string): Promise<boolean> {
       } catch {
         return false;
       }
-      let light = 0;
-      let inkCenter = 0;
-      let brown = 0;
       const pixels = context.getImageData(0, 0, width, height).data;
+      let pale = 0;
+      const reds = [];
       for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
           const index = (y * width + x) * 4;
           const red = pixels[index];
           const green = pixels[index + 1];
           const blue = pixels[index + 2];
-          if (red > 120 && red > green && green > blue && red - blue > 25) brown += 1;
-          const pale = red > 220 && green > 210 && blue > 190;
-          if (pale) light += 1;
-          else if (x > 4 && x < 20 && y > 6 && y < 30) inkCenter += 1;
+          if (red > 210 && green > 200 && blue > 185) pale += 1;
+          if (red > 160 && green < 110 && blue < 110 && red - green > 70) reds.push([x, y]);
         }
       }
-      return light / (width * height) > 0.6 && brown > 12 && inkCenter > 6;
+      if (pale / (width * height) < 0.55 || reds.length < 8) return false;
+      const xs = reds.map((point) => point[0]);
+      const ys = reds.map((point) => point[1]);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      return maxX - minX <= 12 && maxY - minY <= 14 && minX >= 3 && maxX <= 21 && minY >= 3 && maxY <= 24;
     }, src)
     .catch(() => false);
 }

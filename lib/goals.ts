@@ -92,9 +92,19 @@ export function readablePersonaLabel(name: string, label: string, book: string):
   const prepared = personaForBook(label, "", book).label;
   const rest = prepared.replace(new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,:]\\s*`, "i"), "").replace(/^(?:a|an)\s+/i, "");
   const role = rest.replace(/\s*,?\s*looking for\s+.+$/i, "").trim();
-  const roleText = role ? role.toLowerCase() : "reader";
+  const roleText = restorePlaces(role ? role.toLowerCase() : "reader");
   const article = /^[aeiou]/i.test(roleText) ? "an" : "a";
   return `${name}, ${article} ${roleText} looking for ${book}`;
+}
+
+const PLACE_NAMES = ["New Delhi", "Delhi", "Mumbai", "Bengaluru", "Bangalore", "Chennai", "Hyderabad", "Kolkata", "Pune", "Ahmedabad", "Jaipur", "India"];
+
+function restorePlaces(text: string): string {
+  let out = text;
+  for (const place of [...PLACE_NAMES].sort((a, b) => b.length - a.length)) {
+    out = out.replace(new RegExp(`\\b${place}\\b`, "ig"), place);
+  }
+  return out;
 }
 
 /** A shop task title is always this sentence, built from the query that was typed. */
@@ -224,13 +234,12 @@ export function alignPersonaWithTasks<P extends { id: string; name: string; labe
   if (!subject || /^a matching item$/i.test(subject) || subject.split(/\s+/).length < 2) return label === persona.label ? persona : { ...persona, label };
   const visible = catalog.map((card) => bookTitleFromCard(card) || "").filter((title) => title.length > 2);
   const titlesIn = (text: string) => [...text.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,6})\b/g)].map((match) => match[1]);
-  const allowed = (title: string) => {
-    if (title.toLowerCase() === persona.name.toLowerCase()) return true;
+  const onLanding = (title: string) => {
     const low = title.toLowerCase();
-    if (low === subject.toLowerCase() || subject.toLowerCase().includes(low) || low.includes(subject.toLowerCase())) return true;
     return visible.some((item) => item.toLowerCase() === low || item.toLowerCase().includes(low) || low.includes(item.toLowerCase()));
   };
-  const evidence = persona.evidence.filter((line) => titlesIn(line).every(allowed));
+  const allowed = (title: string) => title.toLowerCase() === persona.name.toLowerCase() || onLanding(title);
+  const evidence = persona.evidence.filter((line) => titlesIn(line).every(allowed) && !/badges like|discount badges like/i.test(line));
   let context = persona.context;
   for (const title of titlesIn(context)) {
     if (!allowed(title)) context = context.split(title).join(subject);

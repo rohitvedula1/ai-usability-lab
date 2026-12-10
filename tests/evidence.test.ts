@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   adjustedConfidence,
   adjustedCoverSeverity,
@@ -39,6 +40,7 @@ import {
   applyPlaceholderCovers,
   composeVisibleCard,
   coverBytesLookPlaceholder,
+  placeholderIconSample,
   mergeHomepageCoverFindings,
   coverPlaceholder,
   isMenuLabel,
@@ -1000,6 +1002,14 @@ test("cards below the screenshot are not named", () => {
   assert.doesNotMatch(zeroes?.observation || "", /Workbook|Punjabi|Malayalam/);
   assert.match(language?.observation || "", /Cover pictures can show other scripts that are not named here/);
   assert.doesNotMatch(language?.observation || "", /Page text shows|Malayalam|Punjabi/);
+});
+
+test("the red B placeholder is not a pale real cover", () => {
+  const sample = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${name}-24x32.rgb`, import.meta.url)));
+  assert.equal(placeholderIconSample(sample("placeholder")), true);
+  assert.equal(placeholderIconSample(sample("pale-thinking-clearly")), false);
+  assert.equal(placeholderIconSample(sample("pale-same-as-ever")), false);
+  assert.equal(bookTitleFromCard("The Art of Thinking Clearly: Rolf Dobelli 4.8 ₹354"), "The Art of Thinking Clearly");
 });
 
 test("a missing cover names the coverless card, not the first card with the same title", () => {
