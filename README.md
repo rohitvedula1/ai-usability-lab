@@ -4,7 +4,7 @@ Paste any public website address and get a usability report. A desktop browser a
 
 It stops before payment, card details, placing an order, or typing personal details such as a phone number or address. That is recorded as **stopped at boundary**, not as a failure. A captcha or bot wall is recorded as **blocked**, with a screenshot, and no findings are invented.
 
-An accessibility audit is available at `/a11y` and `npm run a11y -- <url>`. It runs axe-core and scripted checks on the homepage, then writes a partial conformance snapshot, the AIUL Accessibility Index v1.0 beside Lighthouse-style and axe-Monitor-style scores, EN 301 549 and Section 508 references, and a GOV.UK-style draft accessibility statement. The formula is in `docs/AIUL_ACCESSIBILITY_INDEX_v1.0.md`.
+An accessibility audit is available at `/a11y` and `npm run a11y -- <url>`. It draws a WCAG-EM sample (structured pages plus a 10% random sample), runs axe-core, scripted checks, and optional Gemini judgement, then writes a partial conformance snapshot, the AIUL Accessibility Index v2.0 beside Lighthouse-style and axe-Monitor-style scores, EARL JSON-LD, EN 301 549 and Section 508 references, and a GOV.UK-style draft accessibility statement. The formula is in `docs/AIUL_ACCESSIBILITY_INDEX_v2.0.md`. Use `--sample-cap N` for a short run and `--baseline previous.json` to retest.
 
 ## Run it locally
 
@@ -34,6 +34,8 @@ Run a full audit from the terminal. The report is written under `.data/runs/<id>
 npm run audit -- https://www.example.com
 npm run audit -- https://www.example.com --personas 1 --use-cases 1
 npm run a11y -- https://www.example.com
+npm run a11y -- https://www.example.com --sample-cap 3
+npm run a11y -- https://www.example.com --baseline .data/a11y/previous.json
 ```
 
 `npm run run-cli` is the same command.
@@ -122,7 +124,7 @@ render.yaml          Render free plan
 
 ## Limits that are deliberate
 
-- Desktop usability journeys only. The accessibility audit is homepage axe plus scripted checks, not a full WCAG evaluation. No PDF, no accounts for the people using this app.
+- Desktop usability journeys only. The accessibility audit uses WCAG-EM sampling, axe, and scripted checks. It is not a full WCAG evaluation and does not open PDFs beyond recording them in the sample. No accounts for the people using this app.
 - The browser does not solve captchas and does not pretend a blocked site was tested.
 - DNS is checked before each request. Chromium resolves names again itself, so a determined DNS-rebinding attack could still get through. Do not point this at a network you need to protect.
 - Service workers are blocked so a page cannot fetch around the request guard.

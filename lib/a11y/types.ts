@@ -1,6 +1,7 @@
 /** Shared contracts for the accessibility report. No server-only imports. */
 
-export const AIUL_INDEX_VERSION = "AIUL Accessibility Index v1.0";
+export const AIUL_INDEX_VERSION = "AIUL Accessibility Index v2.0";
+export const AIUL_INDEX_VERSION_V1 = "AIUL Accessibility Index v1.0";
 export const WCAG_VERSION = "2.2";
 export const WCAG_AA_CRITERION_COUNT = 55;
 
@@ -8,13 +9,19 @@ export type WcagLevel = "A" | "AA";
 export type PourPrinciple = "Perceivable" | "Operable" | "Understandable" | "Robust";
 export type AxeImpact = "minor" | "moderate" | "serious" | "critical";
 export type AiulSeverity = 1 | 2 | 3 | 4 | 5;
-export type TestMethod = "axe rule" | "scripted check" | "manual";
+export type TestMethod = "axe rule" | "scripted check" | "AI judgement" | "manual";
 export type ConformanceTerm =
   | "Supports"
   | "Partially supports"
   | "Does not support"
   | "Not applicable"
   | "Not evaluated";
+
+export type SampleCategory = "structured" | "random";
+export type SampleRole = "homepage" | "template" | "form" | "pdf" | "journey" | "random";
+export type EarlOutcome = "passed" | "failed" | "inapplicable" | "cantTell" | "untested";
+export type AiJudgementStatus = "evaluated" | "skipped" | "not evaluated";
+export type RetestClass = "closed" | "open" | "new";
 
 export interface WcagCriterion {
   id: string;
@@ -58,12 +65,22 @@ export interface AxePageResult {
   inapplicable: AxeRuleResult[];
 }
 
+export interface ScriptedFailure {
+  selector: string;
+  html: string;
+  detail: string;
+}
+
 export interface ScriptedCheckResult {
   id: string;
   criterionIds: string[];
   passed: boolean;
   detail: string;
   url: string;
+  impact?: AxeImpact;
+  failures?: ScriptedFailure[];
+  elementsTested?: number;
+  elementsFailed?: number;
 }
 
 export interface A11yFinding {
@@ -146,6 +163,65 @@ export interface StatementCheck {
   summary: string;
 }
 
+export interface SampledPage {
+  url: string;
+  category: SampleCategory;
+  role: SampleRole;
+  rationale: string;
+  templateKey?: string;
+}
+
+export interface SamplingPlan {
+  method: string;
+  discoveredCount: number;
+  structuredCount: number;
+  randomCount: number;
+  sampleCap: number | null;
+  seed: string;
+  rationale: string;
+  pages: SampledPage[];
+}
+
+export interface AiJudgementItem {
+  kind: "alt-text" | "link-purpose";
+  pageUrl: string;
+  selector: string;
+  text: string;
+  verdict: "meaningful" | "poor" | "skipped";
+  reason: string;
+}
+
+export interface AiJudgementReport {
+  status: AiJudgementStatus;
+  reason: string;
+  items: AiJudgementItem[];
+}
+
+export interface RetestFindingRef {
+  key: string;
+  ruleId: string;
+  pageUrl: string;
+  selector: string;
+  title: string;
+}
+
+export interface RetestSummary {
+  baselineGeneratedAt: string | null;
+  baselineSpec: string | null;
+  baselineScore: number | null;
+  currentScore: number;
+  scoreDelta: number | null;
+  closed: RetestFindingRef[];
+  open: RetestFindingRef[];
+  newFindings: RetestFindingRef[];
+  summary: string;
+}
+
+export interface EarlExport {
+  jsonld: Record<string, unknown>;
+  wcagEm: Record<string, unknown>;
+}
+
 export interface AccessibilityReport {
   targetUrl: string;
   generatedAt: string;
@@ -153,6 +229,7 @@ export interface AccessibilityReport {
   wcagVersion: string;
   axeVersion: string;
   pages: { url: string; viewport: string }[];
+  sampling: SamplingPlan;
   scores: RecognisedScores;
   conformance: {
     label: "Partial conformance snapshot";
@@ -161,6 +238,9 @@ export interface AccessibilityReport {
   };
   severityMapping: { aiul: AiulSeverity; aiulLabel: string; axe: AxeImpact }[];
   findings: A11yFinding[];
+  aiJudgement: AiJudgementReport;
+  retest: RetestSummary | null;
+  earl: EarlExport;
   statementCheck: StatementCheck;
   draftStatement: string;
   limitations: string[];

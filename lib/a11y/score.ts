@@ -1,4 +1,4 @@
-import { AIUL_INDEX_VERSION, WCAG_AA_CRITERION_COUNT } from "./types.ts";
+import { AIUL_INDEX_VERSION, AIUL_INDEX_VERSION_V1, WCAG_AA_CRITERION_COUNT } from "./types.ts";
 import type {
   A11yFinding,
   AxeImpact,
@@ -6,11 +6,12 @@ import type {
   AxeRuleResult,
   RawAxeCounts,
   RecognisedScores,
+  ScriptedCheckResult,
 } from "./types.ts";
 import { isWcagTagged } from "./wcag22.ts";
 import { normalizeAxeImpact } from "./severity.ts";
 
-/** Penalty applied once per distinct finding, by AIUL severity 1–5. */
+/** v1.0 penalty applied once per distinct finding, by AIUL severity 1–5. Kept for the changelog. */
 export const SEVERITY_PENALTY: Record<1 | 2 | 3 | 4 | 5, number> = {
   5: 25,
   4: 15,
@@ -19,7 +20,7 @@ export const SEVERITY_PENALTY: Record<1 | 2 | 3 | 4 | 5, number> = {
   1: 1,
 };
 
-/** Lighthouse-style weights from axe user-impact assessments. */
+/** Lighthouse-style weights from axe user-impact assessments. Also used by Index v2.0. */
 export const LIGHTHOUSE_WEIGHT: Record<AxeImpact, number> = {
   critical: 10,
   serious: 7,
@@ -41,7 +42,150 @@ export function gradeFor(score: number): { grade: string; band: string } {
   return { grade: "F", band: "Serious barriers observed" };
 }
 
-export function computeAiulIndex(findings: readonly Pick<A11yFinding, "severity" | "ruleId" | "wcagIds">[]): {
+/** One applicable check, aggregated across the tested sample. */
+export interface CheckObservation {
+  id: string;
+  impact: AxeImpact;
+  pagesApplicable: number;
+  pagesFailed: number;
+  elementsTested: number;
+  elementsFailed: number;
+}
+
+function pageKey(url: string, viewport: string): string {
+  return `${url} @ ${viewport}`;
+}
+
+function ruleElementCount(rule: AxeRuleResult): number {
+  return Math.max(rule.nodes.length, 1);
+}
+
+/**
+ * Build check observations from axe page results and scripted / AI checks.
+ * A check that never applied is omitted, so adding inapplicable checks does not move the index.
+ */
+export function observationsFromAudit(input: {
+  pages: readonly AxePageResult[];
+  scripted?: readonly ScriptedCheckResult[];
+}): CheckObservation[] {
+  const byId = new Map<
+    string,
+    {
+      impact: AxeImpact;
+      applicable: Set<string>;
+      failed: Set<string>;
+      elementsTested: number;
+      elementsFailed: number;
+    }
+  >();
+
+  const touch = (id: string, impact: AxeImpact) => {
+    let row = byId.get(id);
+    if (!row) {
+      row = { impact, applicable: new Set(), failed: new Set(), elementsTested: 0, elementsFailed: 0 };
+      byId.set(id, row);
+    } else if (LIGHTHOUSE_WEIGHT[impact] > LIGHTHOUSE_WEIGHT[row.impact]) {
+      row.impact = impact;
+    }
+    return row;
+  };
+
+  for (const page of input.pages) {
+    const key = pageKey(page.url, page.viewport);
+    const mark = (rule: AxeRuleResult, failed: boolean) => {
+      const impact = normalizeAxeImpact(rule.impact);
+      const row = touch(rule.id, impact);
+      row.applicable.add(key);
+      const n = ruleElementCount(rule);
+      row.elementsTested += n;
+      if (failed) {
+        row.failed.add(key);
+        row.elementsFailed += rule.nodes.length || 1;
+      }
+    };
+    for (const rule of page.passes) mark(rule, false);
+    for (const rule of page.violations) mark(rule, true);
+  }
+
+  for (const check of input.scripted ?? []) {
+    const impact = check.impact ?? "serious";
+    const row = touch(check.id, impact);
+    row.applicable.add(check.url);
+    const tested = check.elementsTested ?? 1;
+    const failed = check.elementsFailed ?? (check.passed ? 0 : Math.max(check.failures?.length ?? 1, 1));
+    row.elementsTested += tested;
+    row.elementsFailed += failed;
+    if (!check.passed) row.failed.add(check.url);
+  }
+
+  return [...byId.entries()].map(([id, row]) => ({
+    id,
+    impact: row.impact,
+    pagesApplicable: row.applicable.size,
+    pagesFailed: row.failed.size,
+    elementsTested: row.elementsTested,
+    elementsFailed: row.elementsFailed,
+  }));
+}
+
+export function prevalenceOf(obs: CheckObservation): number {
+  if (obs.pagesApplicable <= 0) return 0;
+  const pageShare = Math.min(1, obs.pagesFailed / obs.pagesApplicable);
+  const elementShare =
+    obs.elementsTested > 0 ? Math.min(1, obs.elementsFailed / obs.elementsTested) : pageShare;
+  return (pageShare + elementShare) / 2;
+}
+
+/**
+ * AIUL Accessibility Index v2.0.
+ * Weighted average of per-check scores. Each check score is 100 × (1 − prevalence).
+ * Prevalence is the mean of the share of applicable pages that failed and the share of
+ * tested elements that failed. Weights follow axe impact (critical 10, serious 7, moderate 3, minor 1).
+ * Coverage is reported separately and does not enter the formula.
+ */
+export function computeAiulIndex(observations: readonly CheckObservation[]): {
+  value: number;
+  grade: string;
+  band: string;
+  spec: string;
+  explanation: string;
+} {
+  const applicable = observations.filter((o) => o.pagesApplicable > 0);
+  if (applicable.length === 0) {
+    const { grade, band } = gradeFor(100);
+    return {
+      value: 100,
+      grade,
+      band,
+      spec: AIUL_INDEX_VERSION,
+      explanation: `No applicable checks ran, so the index stays 100. Coverage is reported separately. ${AIUL_INDEX_VERSION}.`,
+    };
+  }
+  let weighted = 0;
+  let totalWeight = 0;
+  const parts: string[] = [];
+  for (const obs of applicable) {
+    const prevalence = prevalenceOf(obs);
+    const checkScore = 100 * (1 - prevalence);
+    const weight = LIGHTHOUSE_WEIGHT[obs.impact];
+    weighted += weight * checkScore;
+    totalWeight += weight;
+    if (prevalence > 0) {
+      parts.push(
+        `${obs.id} ${obs.impact} prevalence ${(prevalence * 100).toFixed(1)}% (pages ${obs.pagesFailed}/${obs.pagesApplicable}, elements ${obs.elementsFailed}/${obs.elementsTested})`,
+      );
+    }
+  }
+  const value = Math.round(weighted / totalWeight);
+  const { grade, band } = gradeFor(value);
+  const explanation = parts.length
+    ? `Weighted average of check scores. Each check scores 100 × (1 − prevalence). Prevalence is the mean of the share of applicable pages that failed and the share of tested elements that failed. Weights: critical 10, serious 7, moderate 3, minor 1. Failing checks: ${parts.join("; ")}. Coverage is reported separately. ${AIUL_INDEX_VERSION}.`
+    : `Every applicable check passed on the tested sample, so the index is 100. Coverage is reported separately. ${AIUL_INDEX_VERSION}.`;
+  return { value, grade, band, spec: AIUL_INDEX_VERSION, explanation };
+}
+
+/** v1.0 additive penalty, kept so a reader can recompute historical reports. */
+export function computeAiulIndexV1(findings: readonly Pick<A11yFinding, "severity" | "ruleId" | "wcagIds">[]): {
   value: number;
   grade: string;
   band: string;
@@ -64,9 +208,9 @@ export function computeAiulIndex(findings: readonly Pick<A11yFinding, "severity"
   const value = Math.max(0, 100 - penalty);
   const { grade, band } = gradeFor(value);
   const explanation = distinct.size
-    ? `Start at 100. Subtract once per distinct finding: ${parts.join("; ")}. Floor at 0. ${AIUL_INDEX_VERSION}.`
-    : `Start at 100. No distinct findings, so the index stays 100. ${AIUL_INDEX_VERSION}.`;
-  return { value, grade, band, spec: AIUL_INDEX_VERSION, explanation };
+    ? `Start at 100. Subtract once per distinct finding: ${parts.join("; ")}. Floor at 0. ${AIUL_INDEX_VERSION_V1}.`
+    : `Start at 100. No distinct findings, so the index stays 100. ${AIUL_INDEX_VERSION_V1}.`;
+  return { value, grade, band, spec: AIUL_INDEX_VERSION_V1, explanation };
 }
 
 function scoredRules(page: AxePageResult): { rule: AxeRuleResult; passed: boolean }[] {
@@ -201,10 +345,12 @@ export function coverageLine(evaluated: number, total = WCAG_AA_CRITERION_COUNT)
 export function computeRecognisedScores(input: {
   findings: readonly A11yFinding[];
   pages: readonly AxePageResult[];
+  scripted?: readonly ScriptedCheckResult[];
   evaluatedCriteria: number;
 }): RecognisedScores {
+  const observations = observationsFromAudit({ pages: input.pages, scripted: input.scripted });
   return {
-    aiul: computeAiulIndex(input.findings),
+    aiul: computeAiulIndex(observations),
     lighthouseStyle: lighthouseStyleScore(input.pages),
     axeMonitorStyle: axeMonitorStyleScore(input.pages),
     rawAxe: rawAxeCounts(input.pages),

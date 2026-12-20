@@ -1,10 +1,17 @@
 export { assembleAccessibilityReport } from "./assemble.ts";
 export { runAccessibilityAudit } from "./audit.ts";
+export { runAiJudgement, skippedJudgement } from "./ai-judgement.ts";
+export { runDetectionChecks } from "./checks.ts";
 export { buildConformanceTable, evaluatedCriterionCount, PARTIAL_CONFORMANCE_LABEL } from "./conformance.ts";
+export { buildEarlExport } from "./earl.ts";
+export { analyzeKeyboardTrace } from "./keyboard.ts";
 export { renderAccessibilityHtml } from "./render-html.ts";
+export { diffRetest } from "./retest.ts";
+export { selectWcagEmSample } from "./sampling.ts";
 export {
   axeMonitorStyleScore,
   computeAiulIndex,
+  computeAiulIndexV1,
   computeRecognisedScores,
   lighthouseStyleScore,
   rawAxeCounts,
