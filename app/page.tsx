@@ -96,7 +96,7 @@ export default function Home({ initialRunId }: { initialRunId?: string }) {
     <main id="main">
       <h1>AI Usability Lab</h1>
       <p className="muted">
-        Paste a public website address. A desktop browser carries out a few realistic tasks and, in about five minutes, returns a usability report backed by screenshots. It stops before payment or personal details.
+        Paste a public website address. A desktop browser carries out a few realistic tasks and, in about five minutes, returns a usability report backed by screenshots. It stops before payment or personal details. For an accessibility report, open <a href="/a11y">/a11y</a>.
       </p>
 
       <form className="run" onSubmit={onSubmit}>
