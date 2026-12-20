@@ -78,6 +78,7 @@ export function buildConformanceTable(input: {
   }
 
   for (const finding of input.findings) {
+    if (finding.method === "scripted check") continue;
     for (const id of finding.wcagIds) {
       const row = evidence.get(id);
       if (!row) continue;
@@ -117,7 +118,10 @@ export function buildConformanceTable(input: {
       return row(criterion, "Not evaluated", method, "axe marked matching rules incomplete (needs review). A person must decide.");
     }
     if (ev.inapplicablePages.size > 0) {
-      return row(criterion, "Not applicable", method, "Matching axe rules were inapplicable on the tested pages.");
+      const remarks = ev.methods.has("scripted check") && !ev.methods.has("axe rule")
+        ? "The scripted check found that the criterion did not apply on the tested pages."
+        : "Matching axe rules were inapplicable on the tested pages.";
+      return row(criterion, "Not applicable", method, remarks);
     }
     if (!pipelineMethod) {
       return row(criterion, "Not evaluated", "manual", "This pipeline cannot test the criterion. Manual review is required.");

@@ -169,13 +169,26 @@ async function checkNonTextContrast(page: Page, url: string): Promise<ScriptedCh
       const rect = el.getBoundingClientRect();
       return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0 && rect.width >= 8 && rect.height >= 8;
     };
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const toRgb = (color: string) => {
+      if (!ctx) return color;
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000000";
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const pixel = ctx.getImageData(0, 0, 1, 1).data;
+      return `rgba(${pixel[0]}, ${pixel[1]}, ${pixel[2]}, ${pixel[3] / 255})`;
+    };
     const bgChain = (el: Element | null): string[] => {
       const colors: string[] = [];
       let node: Element | null = el;
       while (node) {
         const style = getComputedStyle(node);
         if (style.backgroundImage && style.backgroundImage !== "none") return [];
-        colors.push(style.backgroundColor);
+        colors.push(toRgb(style.backgroundColor));
         node = node.parentElement;
       }
       colors.push("rgb(255, 255, 255)");
@@ -201,8 +214,8 @@ async function checkNonTextContrast(page: Page, url: string): Promise<ScriptedCh
       return {
         selector: cssPath(el),
         html: el.outerHTML.slice(0, 240),
-        border: style.borderTopColor || style.borderColor,
-        background: style.backgroundColor,
+        border: toRgb(style.borderTopColor || style.borderColor),
+        background: toRgb(style.backgroundColor),
         adjacent: parentColors.join("|"),
         borderWidth,
         measurable: parentColors.length > 0 && style.backgroundImage === "none",

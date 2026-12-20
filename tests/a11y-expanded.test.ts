@@ -69,7 +69,10 @@ test("site-level checks evaluate multiple ways, nav order, identification, and h
         { href: "https://example.com/a", name: "A" },
         { href: "https://example.com/b", name: "B" },
       ],
-      helpLinks: [{ href: "https://example.com/help", name: "Help", region: "footer", order: 0 }],
+      helpLinks: [
+        { href: "https://example.com/help", name: "Help", region: "footer", order: 0 },
+        { href: "https://example.com/contact", name: "Contact", region: "footer", order: 1 },
+      ],
       controls: [{ key: "href:https://example.com/cart", name: "Cart", selector: "a.cart" }],
     }),
     sample({
@@ -80,7 +83,10 @@ test("site-level checks evaluate multiple ways, nav order, identification, and h
         { href: "https://example.com/b", name: "B" },
         { href: "https://example.com/a", name: "A" },
       ],
-      helpLinks: [{ href: "https://example.com/contact", name: "Contact", region: "header", order: 0 }],
+      helpLinks: [
+        { href: "https://example.com/contact", name: "Contact", region: "footer", order: 0 },
+        { href: "https://example.com/help", name: "Help", region: "footer", order: 1 },
+      ],
       controls: [{ key: "href:https://example.com/cart", name: "Basket", selector: "a.cart" }],
     }),
   ];
@@ -89,6 +95,24 @@ test("site-level checks evaluate multiple ways, nav order, identification, and h
   assert.equal(checkConsistentIdentification(pages, "https://example.com/").outcome, "failed");
   assert.equal(checkConsistentHelp(pages, "https://example.com/").outcome, "failed");
   assert.equal(checkConsistentHelp([sample({ url: "https://example.com/" })], "https://example.com/").outcome, "inapplicable");
+  const consistentHelp = [
+    sample({
+      url: "https://example.com/",
+      helpLinks: [
+        { href: "https://example.com/contact", name: "Contact Us", region: "footer", order: 0 },
+        { href: "https://example.com/faq", name: "FAQ", region: "footer", order: 1 },
+      ],
+    }),
+    sample({
+      url: "https://example.com/help",
+      helpLinks: [
+        { href: "https://example.com/ticket", name: "Raise a ticket", region: "body", order: 0 },
+        { href: "https://example.com/contact", name: "Contact Us", region: "footer", order: 1 },
+        { href: "https://example.com/faq", name: "FAQ", region: "footer", order: 2 },
+      ],
+    }),
+  ];
+  assert.equal(checkConsistentHelp(consistentHelp, "https://example.com/").outcome, "passed");
 });
 
 test("keyboard walk records obscured focus and unexpected context changes", () => {

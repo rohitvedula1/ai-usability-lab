@@ -240,23 +240,49 @@ export function checkConsistentHelp(pages: readonly SitePageSample[], siteUrl: s
     });
   }
   const failures: ScriptedFailure[] = [];
-  const baseline = withHelp[0];
-  const baselineSig = baseline.helpLinks.map((h) => `${h.region}:${norm(h.name)}`).join("|");
-  for (const page of pages) {
-    if (page.helpLinks.length === 0) {
-      failures.push({
-        selector: "",
-        html: "",
-        detail: `Help links appear on ${baseline.url} but not on ${page.url}.`,
-      });
-      continue;
+  const keyOf = (link: SiteHelpLink) => `${link.region}:${hrefKey(link.href) || norm(link.name)}`;
+  const repeated = new Map<string, number>();
+  for (const page of withHelp) {
+    for (const key of new Set(page.helpLinks.map(keyOf))) {
+      repeated.set(key, (repeated.get(key) ?? 0) + 1);
     }
-    const sig = page.helpLinks.map((h) => `${h.region}:${norm(h.name)}`).join("|");
-    if (page !== baseline && sig !== baselineSig) {
+  }
+  const sharedKeys = [...repeated.entries()].filter(([, n]) => n >= 2).map(([key]) => key);
+  if (sharedKeys.length === 0) {
+    return scriptedResult({
+      id: "consistent-help",
+      criterionIds: ["3.2.6"],
+      url: siteUrl,
+      outcome: "passed",
+      detail: "Help links were found, but no help mechanism was repeated across sampled pages, so relative order did not apply.",
+      elementsTested: pages.length,
+      elementsFailed: 0,
+    });
+  }
+  const baseline = withHelp.find((p) => sharedKeys.every((key) => p.helpLinks.some((h) => keyOf(h) === key))) ?? withHelp[0];
+  const baselineOrder = baseline.helpLinks.map(keyOf).filter((key) => sharedKeys.includes(key));
+  for (const page of withHelp) {
+    if (page === baseline) continue;
+    const order = page.helpLinks.map(keyOf).filter((key) => sharedKeys.includes(key) && baselineOrder.includes(key));
+    const expected = baselineOrder.filter((key) => order.includes(key));
+    if (order.join("|") !== expected.join("|")) {
       failures.push({
         selector: "",
         html: "",
-        detail: `Help link placement or order on ${page.url} differs from ${baseline.url}.`,
+        detail: `Repeated help mechanisms on ${page.url} are not in the same relative order as on ${baseline.url}.`,
+      });
+    }
+    const regionMismatch = page.helpLinks.some((link) => {
+      const key = keyOf(link);
+      if (!sharedKeys.includes(key)) return false;
+      const base = baseline.helpLinks.find((h) => keyOf(h) === key);
+      return Boolean(base && base.region !== link.region);
+    });
+    if (regionMismatch) {
+      failures.push({
+        selector: "",
+        html: "",
+        detail: `A repeated help mechanism on ${page.url} is in a different page region than on ${baseline.url}.`,
       });
     }
   }
