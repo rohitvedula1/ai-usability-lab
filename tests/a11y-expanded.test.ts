@@ -257,6 +257,7 @@ test("Playwright page checks catch orientation lock, low contrast, flashes, and 
             <input id="email2" type="text">
           </form>
           <div class="flash"></div>
+          <button disabled style="border:1px solid #eeeeee;background:#fff;width:40px;height:32px">Off</button>
         </main>
       </body></html>`);
     const orientation = await checkOrientation(page, "https://example.com/");

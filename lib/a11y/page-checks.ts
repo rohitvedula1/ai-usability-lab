@@ -199,7 +199,8 @@ async function checkNonTextContrast(page: Page, url: string): Promise<ScriptedCh
     ]
       .filter((el) => {
         const type = (el.getAttribute("type") || "").toLowerCase();
-        return visible(el) && !["hidden", "submit", "image"].includes(type);
+        const disabled = el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
+        return visible(el) && !disabled && !["hidden", "submit", "image"].includes(type);
       })
       .slice(0, 24);
     return controls.map((el) => {
