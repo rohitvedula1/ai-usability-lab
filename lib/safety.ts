@@ -126,7 +126,7 @@ export function hostIsPublic(hostname: string): Promise<boolean> {
       );
     p = once().then(async (first) => decideLookup([first, first === null ? await once() : first]));
     dnsCache.set(host, p);
-    setTimeout(() => dnsCache.delete(host), 60_000);
+    setTimeout(() => dnsCache.delete(host), 60_000).unref();
   }
   return p;
 }
