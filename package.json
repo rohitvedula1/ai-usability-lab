@@ -11,10 +11,13 @@
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "run-cli": "node --experimental-strip-types scripts/run-cli.ts",
     "audit": "node --experimental-strip-types scripts/run-cli.ts",
+    "a11y": "node --experimental-strip-types scripts/a11y-cli.ts",
     "verify-journey": "node --experimental-strip-types scripts/verify-journey.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",
+    "@axe-core/playwright": "^4.14.1",
+    "axe-core": "^4.14.1",
     "next": "^16.5.1",
     "playwright": "^1.65.2",
     "react": "^19.3.1",

@@ -64,3 +64,6 @@ ul.tight { margin: 4px 0 8px; padding-left: 20px; }
 figure { margin: 0; }
 figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; }
 footer.meta { margin-top: 40px; font-size: .85rem; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { background: #f3f3ef; }
