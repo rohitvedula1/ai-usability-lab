@@ -13,6 +13,23 @@ const AFFECTED: Record<string, string> = {
   "field-grouping": "Screen-reader users who need related options announced as a group.",
   "duplicate-id": "Screen-reader users and anyone whose labels or ARIA references resolve to the wrong element.",
   "table-headers": "Screen-reader users who navigate tables by header.",
+  orientation: "People who use a mounted device or cannot rotate the screen.",
+  "non-text-contrast": "People with low vision who need to perceive control boundaries.",
+  "hover-focus-content": "People who need to dismiss or hover over extra content without losing it.",
+  "headings-labels": "People who scan headings or fill in forms.",
+  "character-shortcuts": "People who use speech input or keyboard shortcuts accidentally.",
+  "three-flashes": "People with photosensitive seizure disorders.",
+  "meaningful-sequence": "People who read content in DOM or screen-reader order.",
+  "multiple-ways": "People who rely on search, navigation, or sitemaps to find pages.",
+  "focus-not-obscured": "Keyboard users who need to see the focused control.",
+  "on-focus": "Keyboard users who do not expect a context change on focus.",
+  "consistent-navigation": "People who learn a repeated navigation pattern.",
+  "consistent-identification": "People who look for the same name on repeated controls.",
+  "consistent-help": "People who look for help in a consistent place.",
+  "error-identification": "People who need errors identified in text.",
+  "error-suggestion": "People who need a hint to correct an input error.",
+  "accessible-auth": "People who paste passwords or use password managers.",
+  "status-messages": "Screen-reader users who need status updates announced.",
   "keyboard-trap": "Keyboard users who cannot move focus away from a control.",
   "keyboard-unreachable": "Keyboard users who cannot reach a menu, tab, or dialog.",
   "keyboard-tab-order": "Keyboard users who rely on a logical focus order.",
@@ -37,6 +54,23 @@ const SCRIPT_TITLES: Record<string, string> = {
   "keyboard-trap": "Keyboard focus is trapped",
   "keyboard-unreachable": "Interactive widget is not reachable by keyboard",
   "keyboard-tab-order": "Tab order is broken",
+  orientation: "Content is locked to one display orientation",
+  "non-text-contrast": "UI control contrast is below 3:1",
+  "hover-focus-content": "Hover or focus content is not dismissible or hoverable",
+  "headings-labels": "Heading or label is empty, generic, or ambiguous",
+  "character-shortcuts": "Single-character keyboard shortcut is active",
+  "three-flashes": "Content flashes more than three times per second",
+  "meaningful-sequence": "Visual order does not match DOM reading order",
+  "multiple-ways": "Pages cannot be located in more than one way",
+  "focus-not-obscured": "Keyboard focus is completely obscured",
+  "on-focus": "Receiving focus changes context",
+  "consistent-navigation": "Repeated navigation is not in a consistent order",
+  "consistent-identification": "Repeated controls are identified inconsistently",
+  "consistent-help": "Help mechanisms are not in a consistent place",
+  "error-identification": "Input errors are not identified in text",
+  "error-suggestion": "Input errors do not include a correction suggestion",
+  "accessible-auth": "Authentication blocks paste or password managers",
+  "status-messages": "Status message is not programmatically available",
 };
 
 export function findingsFromAxe(pages: readonly AxePageResult[]): A11yFinding[] {
@@ -84,7 +118,8 @@ export function findingsFromScripted(checks: readonly ScriptedCheckResult[]): A1
   const findings: A11yFinding[] = [];
   let n = 0;
   for (const check of checks) {
-    if (check.passed) continue;
+    const outcome = check.outcome ?? (check.passed ? "passed" : "failed");
+    if (outcome !== "failed") continue;
     const impact: AxeImpact = check.impact ?? "serious";
     const items = check.failures?.length
       ? check.failures

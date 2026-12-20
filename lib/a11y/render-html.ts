@@ -61,6 +61,18 @@ export function renderAccessibilityHtml(report: AccessibilityReport): string {
     )
     .join("\n");
 
+  const scriptedRows = (report.scripted ?? [])
+    .map(
+      (c) => `<tr>
+  <td>${esc(c.id)}</td>
+  <td>${esc(c.criterionIds.join(", "))}</td>
+  <td>${esc(c.outcome ?? (c.passed ? "passed" : "failed"))}</td>
+  <td>${esc(c.url)}</td>
+  <td>${esc(c.detail)}</td>
+</tr>`,
+    )
+    .join("\n");
+
   const retest = report.retest
     ? `<h2>Retest and fix verification</h2>
   <p>${esc(report.retest.summary)}</p>
@@ -131,6 +143,12 @@ export function renderAccessibilityHtml(report: AccessibilityReport): string {
   <table>
     <thead><tr><th>Criterion</th><th>Name</th><th>Level</th><th>Conformance</th><th>Method</th><th>Remarks</th><th>EN 301 549</th><th>Section 508</th></tr></thead>
     <tbody>${rows}</tbody>
+  </table>
+
+  <h2>Scripted checks</h2>
+  <table>
+    <thead><tr><th>Check</th><th>Criteria</th><th>Outcome</th><th>URL</th><th>Detail</th></tr></thead>
+    <tbody>${scriptedRows || "<tr><td colspan=5>No scripted checks ran.</td></tr>"}</tbody>
   </table>
 
   <h2>Findings</h2>

@@ -7,6 +7,9 @@ export interface TabStop {
   name: string;
   tabIndex: number;
   domIndex: number;
+  url?: string;
+  dialogCount?: number;
+  obscured?: boolean;
 }
 
 export interface KeyboardWidget {
@@ -30,7 +33,13 @@ export interface KeyboardTrace {
  * and broken tab order (positive tabindex jumps or large reverse DOM jumps).
  */
 export function analyzeKeyboardTrace(trace: KeyboardTrace): ScriptedCheckResult[] {
-  return [checkFocusTrap(trace), checkUnreachableWidgets(trace), checkTabOrder(trace)];
+  return [
+    checkFocusTrap(trace),
+    checkUnreachableWidgets(trace),
+    checkTabOrder(trace),
+    checkFocusNotObscured(trace),
+    checkOnFocus(trace),
+  ];
 }
 
 function checkFocusTrap(trace: KeyboardTrace): ScriptedCheckResult {
@@ -153,6 +162,98 @@ function checkTabOrder(trace: KeyboardTrace): ScriptedCheckResult {
   };
 }
 
+function checkFocusNotObscured(trace: KeyboardTrace): ScriptedCheckResult {
+  const measured = trace.stops.filter((s) => s.selector && typeof s.obscured === "boolean");
+  if (measured.length === 0) {
+    return {
+      id: "focus-not-obscured",
+      criterionIds: ["2.4.11"],
+      passed: true,
+      outcome: "unevaluated",
+      detail: "The Tab walk did not record whether focused controls were covered.",
+      url: trace.url,
+      impact: "serious",
+      elementsTested: 1,
+      elementsFailed: 0,
+    };
+  }
+  const failures: ScriptedFailure[] = measured
+    .filter((s) => s.obscured)
+    .map((s) => ({
+      selector: s.selector,
+      html: "",
+      detail: `Focused control ${s.selector} was completely covered by author-created content.`,
+    }));
+  return {
+    id: "focus-not-obscured",
+    criterionIds: ["2.4.11"],
+    passed: failures.length === 0,
+    outcome: failures.length === 0 ? "passed" : "failed",
+    detail:
+      failures.length === 0
+        ? "Focused controls in the Tab walk were not completely covered by sticky headers, footers, or overlays."
+        : `${failures.length} focused control(s) were completely obscured.`,
+    url: trace.url,
+    impact: "serious",
+    failures,
+    elementsTested: measured.length,
+    elementsFailed: failures.length,
+  };
+}
+
+function checkOnFocus(trace: KeyboardTrace): ScriptedCheckResult {
+  const measured = trace.stops.filter((s) => s.url);
+  if (measured.length === 0) {
+    return {
+      id: "on-focus",
+      criterionIds: ["3.2.1"],
+      passed: true,
+      outcome: "unevaluated",
+      detail: "The Tab walk did not record URL or dialog state after focus changes.",
+      url: trace.url,
+      impact: "serious",
+      elementsTested: 1,
+      elementsFailed: 0,
+    };
+  }
+  const failures: ScriptedFailure[] = [];
+  const startUrl = measured[0].url;
+  const startDialogs = measured[0].dialogCount ?? 0;
+  for (const stop of measured) {
+    if (stop.url && startUrl && stop.url !== startUrl) {
+      failures.push({
+        selector: stop.selector,
+        html: "",
+        detail: `Focusing ${stop.selector || "a control"} changed the URL from ${startUrl} to ${stop.url}.`,
+      });
+      break;
+    }
+    if ((stop.dialogCount ?? 0) > startDialogs) {
+      failures.push({
+        selector: stop.selector,
+        html: "",
+        detail: `Focusing ${stop.selector || "a control"} opened a dialog or modal.`,
+      });
+      break;
+    }
+  }
+  return {
+    id: "on-focus",
+    criterionIds: ["3.2.1"],
+    passed: failures.length === 0,
+    outcome: failures.length === 0 ? "passed" : "failed",
+    detail:
+      failures.length === 0
+        ? "Tab focus did not change the URL or open an unexpected dialog."
+        : failures[0].detail,
+    url: trace.url,
+    impact: "serious",
+    failures,
+    elementsTested: measured.length,
+    elementsFailed: failures.length,
+  };
+}
+
 export function collectKeyboardWidgetsScript(): string {
   return `(() => {
     const cssPath = (el) => {
@@ -191,7 +292,7 @@ export function activeTabStopScript(): string {
   return `(() => {
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) {
-      return { selector: "", tag: "", role: "", name: "", tabIndex: 0, domIndex: -1 };
+      return { selector: "", tag: "", role: "", name: "", tabIndex: 0, domIndex: -1, url: location.href, dialogCount: 0, obscured: false };
     }
     const cssPath = (node) => {
       if (!(node instanceof Element)) return "";
@@ -211,6 +312,30 @@ export function activeTabStopScript(): string {
       return parts.join(" > ");
     };
     const all = [...document.querySelectorAll("a, button, input, select, textarea, [tabindex], [role=button], [role=link], [role=tab], [role=menuitem]")];
+    const obscured = (() => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return false;
+      const points = [
+        [rect.left + rect.width / 2, rect.top + rect.height / 2],
+        [rect.left + 2, rect.top + 2],
+        [rect.right - 2, rect.top + 2],
+        [rect.left + 2, rect.bottom - 2],
+        [rect.right - 2, rect.bottom - 2],
+      ];
+      let sampled = 0;
+      let visible = 0;
+      for (const [x, y] of points) {
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+        sampled += 1;
+        const stack = document.elementsFromPoint(x, y);
+        if (stack.some((node) => node === el || el.contains(node))) visible += 1;
+      }
+      return sampled > 0 && visible === 0;
+    })();
+    const dialogCount = [...document.querySelectorAll("[role=dialog], [role=alertdialog], dialog[open], [aria-modal=true]")].filter((node) => {
+      const style = getComputedStyle(node);
+      return style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0;
+    }).length;
     return {
       selector: cssPath(el),
       tag: el.tagName.toLowerCase(),
@@ -218,6 +343,9 @@ export function activeTabStopScript(): string {
       name: (el.getAttribute("aria-label") || el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80),
       tabIndex: Number(el.getAttribute("tabindex") || 0),
       domIndex: all.indexOf(el),
+      url: location.href,
+      dialogCount,
+      obscured,
     };
   })()`;
 }

@@ -108,14 +108,16 @@ export function observationsFromAudit(input: {
   }
 
   for (const check of input.scripted ?? []) {
+    const outcome = check.outcome ?? (check.passed ? "passed" : "failed");
+    if (outcome === "inapplicable" || outcome === "unevaluated") continue;
     const impact = check.impact ?? "serious";
     const row = touch(check.id, impact);
     row.applicable.add(check.url);
     const tested = check.elementsTested ?? 1;
-    const failed = check.elementsFailed ?? (check.passed ? 0 : Math.max(check.failures?.length ?? 1, 1));
+    const failed = check.elementsFailed ?? (outcome === "passed" ? 0 : Math.max(check.failures?.length ?? 1, 1));
     row.elementsTested += tested;
     row.elementsFailed += failed;
-    if (!check.passed) row.failed.add(check.url);
+    if (outcome === "failed") row.failed.add(check.url);
   }
 
   return [...byId.entries()].map(([id, row]) => ({

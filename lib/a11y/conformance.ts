@@ -1,5 +1,5 @@
 import { standardRefs } from "./standards.ts";
-import type { A11yFinding, AxePageResult, ConformanceRow, ScriptedCheckResult, TestMethod } from "./types.ts";
+import { scriptedOutcome, type A11yFinding, type AxePageResult, type ConformanceRow, type ScriptedCheckResult, type TestMethod } from "./types.ts";
 import {
   MEDIA_CRITERIA,
   PIPELINE_CRITERIA,
@@ -65,11 +65,14 @@ export function buildConformanceTable(input: {
   }
 
   for (const check of input.scripted) {
+    const outcome = scriptedOutcome(check);
+    if (outcome === "unevaluated") continue;
     for (const id of check.criterionIds) {
       const row = evidence.get(id);
       if (!row) continue;
       row.methods.add("scripted check");
-      if (check.passed) row.passedPages.add(check.url);
+      if (outcome === "inapplicable") row.inapplicablePages.add(check.url);
+      else if (outcome === "passed") row.passedPages.add(check.url);
       else row.failedPages.add(check.url);
     }
   }

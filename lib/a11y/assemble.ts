@@ -72,6 +72,7 @@ export function assembleAccessibilityReport(input: {
     },
     severityMapping: SEVERITY_MAPPING_LEGEND,
     findings,
+    scripted,
     aiJudgement,
     retest: input.retest ?? null,
     statementCheck,

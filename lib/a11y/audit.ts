@@ -9,6 +9,8 @@ import {
   runDetectionChecks,
   type PageSnapshot,
 } from "./checks.ts";
+import { checkOrientation, runPageLevelChecks } from "./page-checks.ts";
+import { collectSiteSampleScript, runSiteChecks, type SitePageSample } from "./site-checks.ts";
 import { checkAccessibilityStatement } from "./fetch-statement.ts";
 import {
   activeTabStopScript,
@@ -255,6 +257,7 @@ export async function runAccessibilityAudit(
     const pages: AxePageResult[] = [];
     const scripted: ScriptedCheckResult[] = [];
     const snapshots: PageSnapshot[] = [];
+    const siteSamples: SitePageSample[] = [];
     let hasMedia = false;
 
     for (const sample of sampling.pages) {
@@ -276,6 +279,9 @@ export async function runAccessibilityAudit(
             const snapshot = await collectSnapshot(page);
             snapshots.push(snapshot);
             scripted.push(...runDetectionChecks(snapshot));
+            scripted.push(...(await runPageLevelChecks(page, page.url())));
+            scripted.push(await checkOrientation(page, page.url()));
+            siteSamples.push((await page.evaluate(collectSiteSampleScript())) as SitePageSample);
             scripted.push(...(await recordKeyboard(page, page.url())));
           }
         } catch {
@@ -285,6 +291,8 @@ export async function runAccessibilityAudit(
         }
       }
     }
+
+    scripted.push(...runSiteChecks(siteSamples, homepage));
 
     const aiJudgement = options.skipAi
       ? {

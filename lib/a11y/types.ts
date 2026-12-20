@@ -71,6 +71,8 @@ export interface ScriptedFailure {
   detail: string;
 }
 
+export type ScriptedOutcome = "passed" | "failed" | "inapplicable" | "unevaluated";
+
 export interface ScriptedCheckResult {
   id: string;
   criterionIds: string[];
@@ -81,6 +83,13 @@ export interface ScriptedCheckResult {
   failures?: ScriptedFailure[];
   elementsTested?: number;
   elementsFailed?: number;
+  /** When omitted, `passed` decides passed vs failed. */
+  outcome?: ScriptedOutcome;
+}
+
+export function scriptedOutcome(check: ScriptedCheckResult): ScriptedOutcome {
+  if (check.outcome) return check.outcome;
+  return check.passed ? "passed" : "failed";
 }
 
 export interface A11yFinding {
@@ -238,6 +247,7 @@ export interface AccessibilityReport {
   };
   severityMapping: { aiul: AiulSeverity; aiulLabel: string; axe: AxeImpact }[];
   findings: A11yFinding[];
+  scripted: ScriptedCheckResult[];
   aiJudgement: AiJudgementReport;
   retest: RetestSummary | null;
   earl: EarlExport;
