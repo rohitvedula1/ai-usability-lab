@@ -124,10 +124,21 @@ test("keyboard analysis flags traps, unreachable widgets, and broken tab order",
 
   const unreachable = analyzeKeyboardTrace({
     url: "https://example.com/",
-    widgets: [{ selector: "#tab-2", role: "tab", name: "Billing", visible: true }],
+    widgets: [{ selector: "#tab-2", role: "tab", name: "Billing", visible: true, tabIndex: 0 }],
     stops: [{ selector: "#home", tag: "a", role: "", name: "Home", tabIndex: 0, domIndex: 0 }],
   });
   assert.equal(unreachable.find((c) => c.id === "keyboard-unreachable")?.passed, false);
+
+  const roving = analyzeKeyboardTrace({
+    url: "https://example.com/",
+    widgets: [
+      { selector: "#tablist", role: "tablist", name: "Plans", visible: true, tabIndex: 0 },
+      { selector: "#tab-1", role: "tab", name: "Monthly", visible: true, tabIndex: 0 },
+      { selector: "#tab-2", role: "tab", name: "Yearly", visible: true, tabIndex: -1 },
+    ],
+    stops: [{ selector: "#tab-1", tag: "button", role: "tab", name: "Monthly", tabIndex: 0, domIndex: 1 }],
+  });
+  assert.equal(roving.find((c) => c.id === "keyboard-unreachable")?.passed, true);
 
   const order = analyzeKeyboardTrace({
     url: "https://example.com/",
@@ -138,4 +149,14 @@ test("keyboard analysis flags traps, unreachable widgets, and broken tab order",
     ],
   });
   assert.equal(order.find((c) => c.id === "keyboard-tab-order")?.passed, false);
+
+  const unknown = analyzeKeyboardTrace({
+    url: "https://example.com/",
+    widgets: [],
+    stops: [
+      { selector: "#known", tag: "a", role: "", name: "Home", tabIndex: 0, domIndex: 4 },
+      { selector: "#custom", tag: "div", role: "button", name: "Open", tabIndex: 0, domIndex: -1 },
+    ],
+  });
+  assert.equal(unknown.find((c) => c.id === "keyboard-tab-order")?.passed, true);
 });

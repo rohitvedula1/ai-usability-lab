@@ -14,6 +14,7 @@ export interface KeyboardWidget {
   role: string;
   name: string;
   visible: boolean;
+  tabIndex?: number;
 }
 
 export interface KeyboardTrace {
@@ -80,9 +81,14 @@ function checkFocusTrap(trace: KeyboardTrace): ScriptedCheckResult {
 
 function checkUnreachableWidgets(trace: KeyboardTrace): ScriptedCheckResult {
   const reached = new Set(trace.stops.map((s) => s.selector));
-  const targets = trace.widgets.filter(
-    (w) => w.visible && /^(tab|menuitem|dialog|menu|tablist)$/i.test(w.role),
-  );
+  // ARIA tabs and menus use a roving tabindex: only the active item is in the
+  // Tab sequence (tabindex 0); the rest are reached with arrow keys (tabindex -1).
+  // tablist/menu containers are not themselves Tab stops.
+  const targets = trace.widgets.filter((w) => {
+    if (!w.visible) return false;
+    if ((w.tabIndex ?? 0) < 0) return false;
+    return /^(tab|menuitem|dialog)$/i.test(w.role);
+  });
   const failures = targets
     .filter((w) => !reached.has(w.selector))
     .map((w) => ({
@@ -122,6 +128,7 @@ function checkTabOrder(trace: KeyboardTrace): ScriptedCheckResult {
     const prev = stops[i - 1];
     const cur = stops[i];
     if (cur.tabIndex > 0 || prev.tabIndex > 0) continue;
+    if (cur.domIndex < 0 || prev.domIndex < 0) continue;
     if (cur.domIndex + 8 < prev.domIndex && cur.domIndex !== 0) {
       failures.push({
         selector: cur.selector,
@@ -172,6 +179,7 @@ export function collectKeyboardWidgetsScript(): string {
         selector: cssPath(el),
         role: el.getAttribute("role") || (el.hasAttribute("aria-haspopup") ? "menu" : ""),
         name: (el.getAttribute("aria-label") || el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80),
+        tabIndex: Number(el.getAttribute("tabindex") || 0),
         visible,
       };
     });
