@@ -2,14 +2,16 @@
   "name": "ai-usability-lab",
   "version": "0.1.0",
   "private": true,
-  "description": "AI Usability Lab - Phase 0 concept test prototype",
+  "description": "AI Usability Lab - Phase 0 usability reports from executed browser tasks",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.ts",
-    "run-cli": "node --experimental-strip-types scripts/run-cli.ts"
+    "run-cli": "node --experimental-strip-types scripts/run-cli.ts",
+    "audit": "node --experimental-strip-types scripts/run-cli.ts",
+    "verify-journey": "node --experimental-strip-types scripts/verify-journey.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

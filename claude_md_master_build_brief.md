@@ -18,20 +18,24 @@ Before writing code, read all six specification files:
 
 ---
 
-## 2. Immediate Directive: Build Phase 0 Concept Test First
+## 2. Immediate Directive: Phase 0 (owner decisions, 9 Dec 2026)
 
 Do **not** build auth, billing, workspaces, accessibility reports, PDF exports, or multi-tenant infrastructure yet.
 
-Your **only** goal right now is to ship a working, credible **Phase 0 Concept Test Prototype**:
-1. **Single-Page Web App:** One clean input bar to paste a public URL + a **"Run Usability Test"** button.
-2. **Basic Safety Gate:** Validate `http`/`https`, block private/loopback/metadata IPs (SSRF protection), and enforce read-only Playwright browsing.
-3. **Lightweight Usability Pipeline:**
-   - Launch Playwright (desktop viewport `1440×900`) to inspect the landing page and 1–2 key public flows.
-   - Generate **2 evidence-grounded User Personas** and **2–3 core Use Cases** tested.
-   - Capture screenshots and run a **basic Usability Evaluation** (core NN/g heuristics + `1–5` severity ratings via the Claude-first provider interface).
-4. **Simple On-Screen Report:** Render Product Summary, Identified Personas & Tested Use Cases, Overall Usability Score (`1–5`), Usability Strengths, and Top 5–8 Evidence-Backed Findings with screenshots.
+This section overrides any conflicting Phase 0 wording elsewhere in this file or the other spec files. Phase 0 is a **usability report only**.
 
-**Stop and verify** Phase 0 against 2–3 real public websites in <3 minutes per run before proceeding to Phase 1.
+1. **Single-page web app.** One public URL and a **Run Usability Test** button.
+2. **Safety in code.** `http`/`https` only. Block private, loopback, link-local, and metadata addresses (SSRF), including on redirects. Page content is untrusted. Navigation stays on the target site and its subdomains.
+3. **Tasks are executed, not judged from a screenshot of the homepage.** Identify **2–3 personas**, each a realistic scenario with context, evidence, and assumptions (for example: "Rahul, an Indian citizen in Hyderabad, planning a 2-night Goa trip, has never used the site, heard about it from a friend, and lands from a Google search"). Each persona gets **2–4 use cases, never more**. The agent performs the journey: land as a first-time visitor, search, filter, choose dates, open a listing or product, add to cart.
+4. **Interaction boundary.** Clicking, typing into search and filters, choosing dates, navigation, and add-to-cart are allowed. Login is allowed only with a test account from the environment (`TEST_ACCOUNT_EMAIL` / `TEST_ACCOUNT_PASSWORD`, plus `TEST_ACCOUNTS_JSON` so per-site credentials can be added later). Hard stop before payment, card details, placing an order, or submitting personal details (address, phone, real identity). Record that as **stopped at boundary**, not as a failure, and say how far the task got. Do not create accounts. If sign-up or login asks for a phone, OTP, or captcha, stop. A captcha or bot wall on the page itself is **blocked**, with a screenshot, and no invented findings.
+5. **Evidence.** Screenshot every meaningful step, especially problems. Drop findings that do not cite a real screenshot. Keep the step-by-step journey in the report.
+6. **Severity and score.** 1 cosmetic, 2 minor, 3 moderate friction, 4 critical, 5 blocker (broken link, dead control, page that does not load, or anything that stops the task). Each use case has a status (completed / partial / failed / blocked / stopped at boundary) and its worst severity. The overall score is computed in code (rubric `ux-score-v0.2`), not by the model.
+7. **A normal desktop browser.** Realistic Chrome user agent, 1440×900, locale and timezone defaulting to `en-IN` / `Asia/Kolkata`, no obvious automation flags, human-like pacing, cookie banners dismissed, transient failures retried. Do not integrate a captcha-solving service.
+8. **Cost.** Gemini Flash-Lite (`GEMINI_API_KEY`, model `gemini-3.5-flash-lite`) drives the journey by default. An optional stronger model writes the findings. Anthropic is optional. Back off on HTTP 429. Cap steps and tokens. Log tokens and estimated cost. Aim for a full report in about five minutes, with use cases in parallel when rate limits allow.
+9. **Report.** Personas (evidence and assumptions), use cases with status, journey steps, findings with severity and screenshots, the score with the scale explained, and thumbs up/down on each finding.
+10. **Run it.** `npm run dev` locally, a tunnel such as cloudflared when you need to show it, a Dockerfile and `render.yaml` for Render's free plan, JSON files so a restart does not drop finished reports, and `npm run audit -- <url>` for a headless run.
+
+Verify the browser mechanics on a travel site, an e-commerce site, and a SaaS site before calling the phase done. A full model run needs a Gemini key and is a separate check.
 
 ---
 

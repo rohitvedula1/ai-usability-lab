@@ -32,8 +32,15 @@ const BLOCKED_V4 = [
   "240.0.0.0/4", // reserved + broadcast
 ];
 
+function blockedV4(): readonly string[] {
+  // Some trusted proxies (and a few corporate VPNs) answer every lookup with
+  // 198.18.0.0/15, the benchmarking range. Leave it blocked unless that env is set.
+  if (process.env.SSRF_ALLOW_BENCHMARK_IPS === "1") return BLOCKED_V4.filter((cidr) => cidr !== "198.18.0.0/15");
+  return BLOCKED_V4;
+}
+
 export function isBlockedIp(ip: string): boolean {
-  if (net.isIPv4(ip)) return BLOCKED_V4.some((c) => inCidr4(ip, c));
+  if (net.isIPv4(ip)) return blockedV4().some((c) => inCidr4(ip, c));
   if (net.isIPv6(ip)) {
     const v = ip.toLowerCase();
     if (v === "::" || v === "::1") return true;
@@ -78,15 +85,46 @@ export function parseTargetUrl(raw: string): URL {
 
 const dnsCache = new Map<string, Promise<boolean>>();
 
+/** A lookup that does not answer in time must not stall the page load. */
+export function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+export const DNS_LOOKUP_MS = 2_000;
+
+/** A timed-out lookup is not public. One retry, then closed. */
+export function decideLookup(attempts: readonly (boolean | null)[]): boolean {
+  for (const value of attempts) if (value !== null) return value;
+  return false;
+}
+
 /** Resolve every address of the host; safe only if all are public. Cached per run. */
 export function hostIsPublic(hostname: string): Promise<boolean> {
   const host = hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host)) return Promise.resolve(!isBlockedIp(host));
   let p = dnsCache.get(host);
   if (!p) {
-    p = lookup(host, { all: true })
-      .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
-      .catch(() => false);
+    const once = () =>
+      withDeadline(
+        lookup(host, { all: true })
+          .then((addrs) => addrs.length > 0 && addrs.every((a) => !isBlockedIp(a.address)))
+          .catch(() => false),
+        DNS_LOOKUP_MS,
+        null,
+      );
+    p = once().then(async (first) => decideLookup([first, first === null ? await once() : first]));
     dnsCache.set(host, p);
     setTimeout(() => dnsCache.delete(host), 60_000);
   }

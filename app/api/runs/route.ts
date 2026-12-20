@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { activeRunCount, createRun } from "@/lib/runs.ts";
+import { activeRunCount, createRun, ensureHydrated } from "@/lib/runs.ts";
 import { runStudy } from "@/lib/pipeline.ts";
 import { parseTargetUrl, UnsafeUrlError } from "@/lib/safety.ts";
 
@@ -22,6 +22,7 @@ export async function POST(req: Request) {
     if (e instanceof UnsafeUrlError) return NextResponse.json({ error: e.message }, { status: 400 });
     throw e;
   }
+  await ensureHydrated();
   if (activeRunCount() >= MAX_CONCURRENT) {
     return NextResponse.json({ error: "Too many tests are running right now. Try again in a minute." }, { status: 429 });
   }
