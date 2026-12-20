@@ -1,7 +1,7 @@
 # AIUL Accessibility Index v1.0
 
 **Spec version:** `AIUL Accessibility Index v1.0`  
-**Status:** published scoring specification for AI Usability Lab accessibility reports  
+**Status:** historical. Superseded by `AIUL Accessibility Index v2.0` (`docs/AIUL_ACCESSIBILITY_INDEX_v2.0.md`)  
 **Date:** 20 December 2026
 
 This document is the scoring approach required when a numeric accessibility score is given. WCAG-EM treats scores as optional and asks that any score be documented so it can be repeated.

@@ -93,7 +93,7 @@ test("partial conformance snapshot uses VPAT wording, method per row, and Not ev
 
   const keyboard = report.conformance.rows.find((r) => r.criterionId === "2.1.2");
   assert.equal(keyboard?.conformance, "Not evaluated");
-  assert.equal(keyboard?.method, "manual");
+  assert.equal(keyboard?.method, "scripted check");
 
   const terms = new Set(report.conformance.rows.map((r) => r.conformance));
   for (const term of ["Supports", "Partially supports", "Not applicable", "Not evaluated"] as const) {
@@ -111,5 +111,5 @@ test("coverage line counts evaluated criteria against 55", () => {
   assert.match(report.scores.coverage.line, /of 55 WCAG 2.2 A\/AA criteria evaluated/);
   assert.ok(report.scores.coverage.evaluated > 0);
   assert.ok(report.scores.coverage.evaluated < 55);
-  assert.equal(report.specVersion, "AIUL Accessibility Index v1.0");
+  assert.equal(report.specVersion, "AIUL Accessibility Index v2.0");
 });

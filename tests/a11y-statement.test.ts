@@ -125,7 +125,7 @@ test("HTML report includes the six benchmark sections", () => {
   });
   const html = renderAccessibilityHtml(report);
   assert.match(html, /Partial conformance snapshot/);
-  assert.match(html, /AIUL Accessibility Index v1.0/);
+  assert.match(html, /AIUL Accessibility Index v2.0/);
   assert.match(html, /Lighthouse-style/);
   assert.match(html, /axe-Monitor-style/);
   assert.match(html, /needs review/);
